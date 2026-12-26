@@ -254,6 +254,13 @@ int main(int argc, char const * argv[])
       return 1;
     }
 
+    if (!command_line::get_arg(vm, cryptonote::arg_regtest_on) ||
+        !command_line::get_arg(vm, cryptonote::arg_offline))
+    {
+      std::cerr << "Bicycle development requires --regtest --offline" << ENDL;
+      return 1;
+    }
+
     // data_dir
     //   default: e.g. ~/.bitmonero/ or ~/.bitmonero/testnet
     //   if data-dir argument given:

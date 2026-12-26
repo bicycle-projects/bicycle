@@ -3487,17 +3487,12 @@ void check_block_hard_fork_version(cryptonote::network_type nettype, uint8_t hf_
   const hardfork_t *wallet_hard_forks = nettype == TESTNET ? testnet_hard_forks
     : nettype == STAGENET ? stagenet_hard_forks : mainnet_hard_forks;
 
-  wallet_is_outdated = static_cast<size_t>(hf_version) > wallet_num_hard_forks;
-  if (wallet_is_outdated)
-    return;
-
-  // check block's height falls within wallet's expected range for block's given version
-  uint64_t start_height = hf_version == 1 ? 0 : wallet_hard_forks[hf_version - 1].height;
-  uint64_t end_height = static_cast<size_t>(hf_version) + 1 > wallet_num_hard_forks
-    ? std::numeric_limits<uint64_t>::max()
-    : wallet_hard_forks[hf_version].height;
-
-  daemon_is_outdated = height < start_height || height >= end_height;
+  wallet_is_outdated = hf_version > wallet_hard_forks[wallet_num_hard_forks - 1].version;
+  const auto* schedule_end = wallet_hard_forks + wallet_num_hard_forks;
+  const auto* next = std::upper_bound(wallet_hard_forks, schedule_end, height,
+    [](uint64_t block_height, const hardfork_t& fork) { return block_height < fork.height; });
+  const auto* active = next == wallet_hard_forks ? next : next - 1;
+  daemon_is_outdated = hf_version != active->version;
 }
 //----------------------------------------------------------------------------------------------------
 void wallet2::pull_and_parse_next_blocks(bool first, bool try_incremental, uint64_t start_height, uint64_t &blocks_start_height, std::list<crypto::hash> &short_chain_history, const std::vector<cryptonote::block_complete_entry> &prev_blocks, const std::vector<parsed_block> &prev_parsed_blocks, std::vector<cryptonote::block_complete_entry> &blocks, std::vector<parsed_block> &parsed_blocks, bool &last, bool &error, std::exception_ptr &exception)
@@ -6419,6 +6414,20 @@ bool wallet2::check_hard_fork_version(cryptonote::network_type nettype, const st
     : nettype == STAGENET ? num_stagenet_hard_forks : num_mainnet_hard_forks;
   const hardfork_t *wallet_hard_forks = nettype == TESTNET ? testnet_hard_forks
     : nettype == STAGENET ? stagenet_hard_forks : mainnet_hard_forks;
+
+  // The Bicycle development daemon advertises the exact sparse version schedule.
+  if (nettype == MAINNET)
+  {
+    const bool compatible = daemon_hard_forks.size() == wallet_num_hard_forks &&
+      std::equal(daemon_hard_forks.begin(), daemon_hard_forks.end(), wallet_hard_forks,
+        [](const std::pair<uint8_t, uint64_t>& advertised, const hardfork_t& expected)
+        { return advertised.first == expected.version && advertised.second == expected.height; });
+    if (wallet_is_outdated)
+      *wallet_is_outdated = false;
+    if (daemon_is_outdated)
+      *daemon_is_outdated = !compatible;
+    return compatible;
+  }
 
   // First check if wallet or daemon is outdated (whether either are unaware of
   // a hard fork). Then check if fork has passed rendering versions incompatible
@@ -13898,6 +13907,9 @@ uint64_t wallet2::get_daemon_blockchain_target_height(string &err)
 
 uint64_t wallet2::get_approximate_blockchain_height() const
 {
+  // A manually mined development chain has no wall-clock height estimate.
+  if (m_nettype == MAINNET)
+    return 0;
   const size_t wallet_num_hard_forks = m_nettype == TESTNET  ? num_testnet_hard_forks
                                      : m_nettype == STAGENET ? num_stagenet_hard_forks
                                      :                         num_mainnet_hard_forks;
@@ -15935,7 +15947,7 @@ std::string wallet2::make_uri(const std::string &address, const std::string &pay
     return std::string();
   }
 
-  std::string uri = "monero:" + address;
+  std::string uri = "bicycle:" + address;
   unsigned int n_fields = 0;
 
   if (!payment_id.empty())
@@ -15984,13 +15996,13 @@ bool wallet2::parse_uri(const std::string &uri,
 //----------------------------------------------------------------------------------------------------
 bool wallet2::parse_uri_impl(const std::string &uri, const cryptonote::network_type nettype, std::string &address, std::string &payment_id, uint64_t &amount, std::string &tx_description, std::string &recipient_name, std::vector<std::string> &unknown_parameters, std::string &error)
 {
-  if (uri.substr(0, 7) != "monero:")
+  if (uri.compare(0, 8, "bicycle:") != 0)
   {
-    error = std::string("URI has wrong scheme (expected \"monero:\"): ") + uri;
+    error = std::string("URI has wrong scheme (expected \"bicycle:\"): ") + uri;
     return false;
   }
 
-  std::string remainder = uri.substr(7);
+  std::string remainder = uri.substr(8);
   const char *ptr = strchr(remainder.c_str(), '?');
   address = ptr ? remainder.substr(0, ptr-remainder.c_str()) : remainder;
 
