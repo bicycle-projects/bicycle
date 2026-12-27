@@ -27,7 +27,7 @@ It binds to loopback and runs offline. Stop it with Ctrl+C. Use
 
 ## Bicycle settlement on the development branch
 
-The `bicycle-development` branch uses a separate genesis, address prefixes, and network identifier. Its daemon runs with `--regtest --offline`, and its node and wallet RPC listeners are for loopback development. The site and institutional workspace live in the separate `~/bicycle` repository.
+The `bicycle-development` branch uses a separate genesis, address prefixes, and network identifier. It supports `--regtest --offline` and a private loopback peer configuration. Its node and wallet RPC listeners are for loopback development. The site and institutional workspace live in the separate `~/bicycle` repository.
 
 Build the native tools from this source tree.
 
@@ -54,3 +54,10 @@ Use a watch-only wallet to prepare the approved instruction with your maximum fe
 Maker-checker decisions, counterparty records, and recovery drill evidence live in the Settlement Desk workspace. The chain tracks transactions and confirmations. The browser preview and native services use test funds.
 
 The pilot integration check in `~/bicycle/scripts/check-institutions.py` covers native proof generation, separate approval, offline signing, and reconciliation against previously attached proofs.
+
+
+### Private peer mode
+
+Run the local producer with `--regtest --bicycle-peers producer --in-peers 2 --out-peers 0`. A follower uses `--regtest --bicycle-peers follower --restricted-rpc --in-peers 0 --out-peers 1` with one `--add-exclusive-node 127.0.0.1:<port>` endpoint reached through an SSH tunnel. Both profiles require loopback binds and disabled ZMQ. Use the same fixed test difficulty and keep the fakechain database across restarts.
+
+Restricted Bicycle followers validate and sync blocks. Mining and block-production RPCs are available only on the producer service. The development genesis and block validation rules apply across both modes. Lifecycle commands and bundle instructions are in the Bicycle app’s README.

@@ -1214,10 +1214,10 @@ namespace cryptonote
   bool core_rpc_server::on_bicycle_tx_status(const COMMAND_RPC_BICYCLE_TX_STATUS::request& req, COMMAND_RPC_BICYCLE_TX_STATUS::response& res, epee::json_rpc::error& er, const connection_context *ctx)
   {
     RPC_TRACKER(bicycle_tx_status);
-    if (m_core.get_nettype() != FAKECHAIN || !m_core.offline())
+    if (m_core.get_nettype() != FAKECHAIN)
     {
       er.code = CORE_RPC_ERROR_CODE_REGTEST_REQUIRED;
-      er.message = "Bicycle settlement requires the isolated development chain";
+      er.message = "Bicycle settlement requires the development chain";
       return false;
     }
 
@@ -1958,6 +1958,12 @@ namespace cryptonote
   bool core_rpc_server::on_getblocktemplate(const COMMAND_RPC_GETBLOCKTEMPLATE::request& req, COMMAND_RPC_GETBLOCKTEMPLATE::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx)
   {
     RPC_TRACKER(getblocktemplate);
+    if (m_core.get_nettype() == FAKECHAIN && m_restricted)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_RESTRICTED;
+      error_resp.message = "Bicycle follower RPC cannot produce blocks";
+      return false;
+    }
     bool r;
     if (use_bootstrap_daemon_if_necessary<COMMAND_RPC_GETBLOCKTEMPLATE>(invoke_http_mode::JON_RPC, "getblocktemplate", req, res, r))
       return r;
@@ -2257,6 +2263,12 @@ namespace cryptonote
   bool core_rpc_server::on_submitblock(const COMMAND_RPC_SUBMITBLOCK::request& req, COMMAND_RPC_SUBMITBLOCK::response& res, epee::json_rpc::error& error_resp, const connection_context *ctx)
   {
     RPC_TRACKER(submitblock);
+    if (m_core.get_nettype() == FAKECHAIN && m_restricted)
+    {
+      error_resp.code = CORE_RPC_ERROR_CODE_RESTRICTED;
+      error_resp.message = "Bicycle follower RPC cannot produce blocks";
+      return false;
+    }
     {
       boost::shared_lock<boost::shared_mutex> lock(m_bootstrap_daemon_mutex);
       if (m_should_use_bootstrap_daemon)

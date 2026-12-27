@@ -56,6 +56,57 @@
 namespace po = boost::program_options;
 namespace bf = boost::filesystem;
 
+namespace
+{
+  const command_line::arg_descriptor<std::string> arg_bicycle_peers = {
+    "bicycle-peers", "Enable loopback P2P for a Bicycle development producer or follower", ""
+  };
+
+  bool bicycle_loopback_peer(const std::string& endpoint)
+  {
+    const std::string prefix = "127.0.0.1:";
+    if (endpoint.compare(0, prefix.size(), prefix) != 0)
+      return false;
+    const std::string port = endpoint.substr(prefix.size());
+    return !port.empty() && port.size() <= 5 && port.find_first_not_of("0123456789") == std::string::npos &&
+      std::stoul(port) > 0 && std::stoul(port) <= 65535;
+  }
+
+  bool bicycle_network_options(const po::variables_map& vm)
+  {
+    using command_line::get_arg;
+    using cryptonote::core_rpc_server;
+    using namespace nodetool;
+    if (!get_arg(vm, cryptonote::arg_regtest_on))
+      return false;
+    const auto mode = get_arg(vm, arg_bicycle_peers);
+    if (get_arg(vm, cryptonote::arg_offline))
+      return mode.empty();
+
+    const auto& rpc = cryptonote::rpc_args::descriptors();
+    if (get_arg(vm, arg_p2p_bind_ip) != "127.0.0.1" || get_arg(vm, arg_p2p_use_ipv6) ||
+        get_arg(vm, rpc.rpc_bind_ip) != "127.0.0.1" || get_arg(vm, rpc.rpc_use_ipv6) ||
+        get_arg(vm, rpc.rpc_restricted_bind_ip) != "127.0.0.1" ||
+        !get_arg(vm, daemon_args::arg_zmq_rpc_disabled) || !get_arg(vm, daemon_args::arg_zmq_pub).empty() ||
+        get_arg(vm, daemon_args::arg_public_node) || !get_arg(vm, daemon_args::arg_proxy).empty() ||
+        !get_arg(vm, core_rpc_server::arg_bootstrap_daemon_address).empty() ||
+        !get_arg(vm, arg_p2p_seed_node).empty() || !get_arg(vm, arg_p2p_add_peer).empty() ||
+        !get_arg(vm, arg_p2p_add_priority_node).empty() || !get_arg(vm, arg_tx_proxy).empty() ||
+        !get_arg(vm, arg_anonymous_inbound).empty() || get_arg(vm, arg_enable_dns_blocklist))
+      return false;
+
+    const auto peers = get_arg(vm, arg_p2p_add_exclusive_node);
+    const bool restricted = get_arg(vm, core_rpc_server::arg_restricted_rpc);
+    if (mode == "producer")
+      return !restricted && peers.empty() && get_arg(vm, arg_out_peers) == 0 && get_arg(vm, arg_in_peers) > 0;
+    if (mode == "follower")
+      return restricted && peers.size() == 1 && bicycle_loopback_peer(peers.front()) &&
+        get_arg(vm, arg_in_peers) == 0 && get_arg(vm, arg_out_peers) == 1 &&
+        vm["start-mining"].empty();
+    return false;
+  }
+}
+
 uint16_t parse_public_rpc_port(const po::variables_map &vm)
 {
   const auto &public_node_arg = daemon_args::arg_public_node;
@@ -161,6 +212,7 @@ int main(int argc, char const * argv[])
       command_line::add_arg(core_settings, daemon_args::arg_confirm_zmq_rpc_external_bind);
       command_line::add_arg(core_settings, daemon_args::arg_restricted_zmq_rpc);
       command_line::add_arg(core_settings, daemon_args::arg_zmq_rpc_disabled);
+      command_line::add_arg(core_settings, arg_bicycle_peers);
 
       daemonizer::init_options(hidden_options, visible_options);
       daemonize::t_executor::init_options(core_settings);
@@ -254,10 +306,9 @@ int main(int argc, char const * argv[])
       return 1;
     }
 
-    if (!command_line::get_arg(vm, cryptonote::arg_regtest_on) ||
-        !command_line::get_arg(vm, cryptonote::arg_offline))
+    if (!bicycle_network_options(vm))
     {
-      std::cerr << "Bicycle development requires --regtest --offline" << ENDL;
+      std::cerr << "Bicycle requires offline regtest or an explicitly configured loopback producer or follower" << ENDL;
       return 1;
     }
 
