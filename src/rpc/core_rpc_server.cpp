@@ -1211,6 +1211,73 @@ namespace cryptonote
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
+  bool core_rpc_server::on_bicycle_tx_status(const COMMAND_RPC_BICYCLE_TX_STATUS::request& req, COMMAND_RPC_BICYCLE_TX_STATUS::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    RPC_TRACKER(bicycle_tx_status);
+    if (m_core.get_nettype() != FAKECHAIN || !m_core.offline())
+    {
+      er.code = CORE_RPC_ERROR_CODE_REGTEST_REQUIRED;
+      er.message = "Bicycle settlement requires the isolated development chain";
+      return false;
+    }
+
+    crypto::hash txid{};
+    if ((!req.txid.empty() && (req.txid.size() != 64 || !string_tools::hex_to_pod(req.txid, txid))) ||
+        req.network.size() != 64)
+    {
+      er.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+      er.message = "Expected a Bicycle genesis hash and optional transaction ID";
+      return false;
+    }
+
+    BlockchainDB& db = m_core.get_blockchain_storage().get_db();
+    {
+      db_rtxn_guard snapshot(&db);
+      const uint64_t height = db.height();
+      if (!height || req.network != string_tools::pod_to_hex(db.get_block_hash_from_height(0)))
+      {
+        er.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
+        er.message = "Unexpected Bicycle genesis hash";
+        return false;
+      }
+
+      res.version = 1;
+      res.network = req.network;
+      res.tip_height = height - 1;
+      res.tip_hash = string_tools::pod_to_hex(db.get_block_hash_from_height(res.tip_height));
+      res.state = "missing";
+      if (req.txid.empty())
+      {
+        res.state = "ready";
+        return true;
+      }
+      if (db.tx_exists(txid))
+      {
+        const transaction tx = db.get_pruned_tx(txid);
+        res.block_height = db.get_tx_block_height(txid);
+        res.block_hash = string_tools::pod_to_hex(db.get_block_hash_from_height(res.block_height));
+        res.confirmations = height - res.block_height;
+        res.state = tx.is_coinbase() || tx.unlock_time != 0 ? "ineligible" : "confirmed";
+        return true;
+      }
+    }
+
+    // A mempool observation never claims a canonical inclusion block.
+    std::vector<std::pair<crypto::hash, tx_memory_pool::tx_details>> pool;
+    if (!m_core.get_pool_transactions_info({txid}, pool, !ctx || !m_restricted))
+    {
+      er.code = CORE_RPC_ERROR_CODE_INTERNAL_ERROR;
+      er.message = "Unable to read the Bicycle transaction pool";
+      return false;
+    }
+    if (!pool.empty())
+    {
+      const auto& entry = pool.front().second;
+      res.state = entry.double_spend_seen || entry.tx.unlock_time != 0 || entry.tx.is_coinbase() ? "ineligible" : "pending";
+    }
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
   bool core_rpc_server::on_is_key_image_spent(const COMMAND_RPC_IS_KEY_IMAGE_SPENT::request& req, COMMAND_RPC_IS_KEY_IMAGE_SPENT::response& res, const connection_context *ctx)
   {
     RPC_TRACKER(is_key_image_spent);

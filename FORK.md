@@ -24,3 +24,33 @@ The launcher starts a persistent regression-test chain in `build/fork-devnet`.
 It binds to loopback and runs offline. Stop it with Ctrl+C. Use
 `MONERO_DEVNET_DATA_DIR` to start with a separate test database and
 `MONERO_DEVNET_RPC_PORT` and `MONERO_DEVNET_P2P_PORT` to choose other local ports.
+
+## Bicycle settlement on the development branch
+
+The `bicycle-development` branch uses a separate genesis, address prefixes, and network identifier. Its daemon runs with `--regtest --offline`, and its node and wallet RPC listeners are for loopback development. The site and institutional workspace live in the separate `~/bicycle` repository.
+
+Build the native tools from this source tree.
+
+```sh
+cmake -S . -B build/fork-source -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DUSE_DEVICE_TREZOR=OFF
+cmake --build build/fork-source --target daemon wallet_rpc_server simplewallet --parallel 2
+```
+
+### Settlement RPCs
+
+| Method | Endpoint | Inputs and result |
+| --- | --- | --- |
+| `bicycle_tx_status` | Daemon JSON-RPC | Pass the expected genesis as `network` and a transaction ID as `txid`. A missing `txid` returns the current chain anchor. A mined transaction includes its canonical block hash and height, observed tip, and confirmation count. Pool observations have zero confirmations. |
+| `bicycle_make_receipt` | Authenticated wallet JSON-RPC | Pass `network`, `txid`, `address`, and the `bicycle-invoice-v1-<invoice UUID>` message from the Settlement Desk. The wallet returns shareable receipt JSON using its existing transaction proof. |
+| `bicycle_verify_receipt` | Authenticated wallet JSON-RPC | Pass the receipt JSON fields. The result contains `good`, the received amount in atomic units, and the daemon's current `anchor`. |
+| `bicycle_prepare_payment` | Authenticated watch-only wallet JSON-RPC | Pass `network`, `payment`, `address`, and `amount` from the approved instruction, a decimal `max_fee`, and optionally `account_index`. The wallet returns the amount and fee in atomic units and an `unsigned_txset`. |
+
+Canonical inclusion is observed against a pinned development chain. Check confirmation depth against your policy and use the receiving wallet to assess spendability. Coinbase, conflicts observed in the pool, and transactions with an explicit unlock time are outside the settlement receipt eligibility rules. A receipt can be rechecked against updated chain state.
+
+### Offline treasury workflow
+
+Use a watch-only wallet to prepare the approved instruction with your maximum fee. On the offline signer, run `describe_transfer` on the returned unsigned data and independently compare the destination, amount, fee, and change to your approved payment. Then use the existing `sign_transfer` workflow and relay the signed set from the online wallet using `submit_transfer`. Spending keys stay with the offline signer. Use the original invoice message to create a receipt after relay.
+
+Maker-checker decisions, counterparty records, and recovery drill evidence live in the Settlement Desk workspace. The chain tracks transactions and confirmations. The browser preview and native services use test funds.
+
+The pilot integration check in `~/bicycle/scripts/check-institutions.py` covers native proof generation, separate approval, offline signing, and reconciliation against previously attached proofs.

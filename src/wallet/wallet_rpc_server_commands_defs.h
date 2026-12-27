@@ -35,6 +35,7 @@
 #include "cryptonote_basic/subaddress_index.h"
 #include "crypto/hash.h"
 #include "wallet_rpc_server_error_codes.h"
+#include "rpc/bicycle_settlement_rpc.h"
 
 #undef MONERO_DEFAULT_LOG_CATEGORY
 #define MONERO_DEFAULT_LOG_CATEGORY "wallet.rpc"
@@ -47,7 +48,7 @@
 // advance which version they will stop working with
 // Don't go over 32767 for any of these
 #define WALLET_RPC_VERSION_MAJOR 1
-#define WALLET_RPC_VERSION_MINOR 32
+#define WALLET_RPC_VERSION_MINOR 33
 #define MAKE_WALLET_RPC_VERSION(major,minor) (((major)<<16)|(minor))
 #define WALLET_RPC_VERSION MAKE_WALLET_RPC_VERSION(WALLET_RPC_VERSION_MAJOR, WALLET_RPC_VERSION_MINOR)
 namespace tools
@@ -1439,6 +1440,103 @@ namespace wallet_rpc
         KV_SERIALIZE(received)
         KV_SERIALIZE(in_pool)
         KV_SERIALIZE(confirmations)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct bicycle_receipt
+  {
+    std::string network;
+    std::string address;
+    std::string message;
+    std::string txid;
+    std::string signature;
+
+    BEGIN_KV_SERIALIZE_MAP()
+      KV_SERIALIZE(network)
+      KV_SERIALIZE(address)
+      KV_SERIALIZE(message)
+      KV_SERIALIZE(txid)
+      KV_SERIALIZE_OPT(signature, std::string())
+    END_KV_SERIALIZE_MAP()
+  };
+
+  struct COMMAND_RPC_BICYCLE_MAKE_RECEIPT
+  {
+    typedef epee::misc_utils::struct_init<bicycle_receipt> request;
+
+    struct response_t: public bicycle_receipt
+    {
+      std::string kind;
+      uint32_t version;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE_PARENT(bicycle_receipt)
+        KV_SERIALIZE(kind)
+        KV_SERIALIZE(version)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_BICYCLE_VERIFY_RECEIPT
+  {
+    typedef epee::misc_utils::struct_init<bicycle_receipt> request;
+
+    struct response_t
+    {
+      bool good;
+      uint64_t received;
+      cryptonote::COMMAND_RPC_BICYCLE_TX_STATUS::response anchor;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(good)
+        KV_SERIALIZE(received)
+        KV_SERIALIZE(anchor)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
+  struct COMMAND_RPC_BICYCLE_PREPARE_PAYMENT
+  {
+    struct request_t
+    {
+      std::string network;
+      std::string payment;
+      std::string address;
+      std::string amount;
+      std::string max_fee;
+      uint32_t account_index;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(network)
+        KV_SERIALIZE(payment)
+        KV_SERIALIZE(address)
+        KV_SERIALIZE(amount)
+        KV_SERIALIZE(max_fee)
+        KV_SERIALIZE_OPT(account_index, (uint32_t)0)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      std::string network;
+      std::string payment;
+      std::string address;
+      uint64_t amount;
+      uint64_t fee;
+      std::string unsigned_txset;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(network)
+        KV_SERIALIZE(payment)
+        KV_SERIALIZE(address)
+        KV_SERIALIZE(amount)
+        KV_SERIALIZE(fee)
+        KV_SERIALIZE(unsigned_txset)
       END_KV_SERIALIZE_MAP()
     };
     typedef epee::misc_utils::struct_init<response_t> response;

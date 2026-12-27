@@ -2757,6 +2757,199 @@ namespace tools
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
+  namespace
+  {
+    constexpr char bicycle_invoice_prefix[] = "bicycle-invoice-v1-";
+
+    bool bicycle_invoice_id(const std::string& id)
+    {
+      if (id.size() != 36 || id[14] != '4' || std::string("89ab").find(id[19]) == std::string::npos)
+        return false;
+      for (size_t i = 0; i < id.size(); ++i)
+      {
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        const char c = id[i];
+        if (dash ? c != '-' : !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+          return false;
+      }
+      return true;
+    }
+
+    bool bicycle_receipt_inputs(wallet2& wallet, const wallet_rpc::bicycle_receipt& req,
+        crypto::hash& txid, cryptonote::address_parse_info& address, epee::json_rpc::error& er)
+    {
+      const auto prefix_size = sizeof(bicycle_invoice_prefix) - 1;
+      if (req.message.compare(0, prefix_size, bicycle_invoice_prefix) != 0 ||
+          !bicycle_invoice_id(req.message.substr(prefix_size)))
+      {
+        er.code = WALLET_RPC_ERROR_CODE_WRONG_PAYMENT_ID;
+        er.message = "Expected a Bicycle invoice message";
+        return false;
+      }
+      if (req.txid.size() != 64 || !string_tools::hex_to_pod(req.txid, txid))
+      {
+        er.code = WALLET_RPC_ERROR_CODE_WRONG_TXID;
+        er.message = "Expected a transaction ID";
+        return false;
+      }
+      if (!cryptonote::get_account_address_from_str(address, wallet.nettype(), req.address) || address.has_payment_id)
+      {
+        er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
+        er.message = "Expected a Bicycle standard address or subaddress";
+        return false;
+      }
+      return true;
+    }
+
+    bool bicycle_anchor(wallet2& wallet, const std::string& network, const std::string& txid,
+        cryptonote::COMMAND_RPC_BICYCLE_TX_STATUS::response& res, epee::json_rpc::error& er)
+    {
+      cryptonote::COMMAND_RPC_BICYCLE_TX_STATUS::request request{};
+      request.network = network;
+      request.txid = txid;
+      if (wallet.nettype() != cryptonote::MAINNET || network.size() != 64 ||
+          !wallet.invoke_http_json_rpc("/json_rpc", "bicycle_tx_status", request, res, std::chrono::seconds(5)) ||
+          res.version != 1 || res.network != network)
+      {
+        er.code = WALLET_RPC_ERROR_CODE_NO_DAEMON_CONNECTION;
+        er.message = "Unable to verify the Bicycle development chain";
+        return false;
+      }
+      return true;
+    }
+  }
+
+  bool wallet_rpc_server::on_bicycle_make_receipt(const wallet_rpc::COMMAND_RPC_BICYCLE_MAKE_RECEIPT::request& req, wallet_rpc::COMMAND_RPC_BICYCLE_MAKE_RECEIPT::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    CHECK_IF_RESTRICTED_BACKGROUND_SYNCING();
+    crypto::hash txid{};
+    cryptonote::address_parse_info address{};
+    if (!bicycle_receipt_inputs(*m_wallet, req, txid, address, er))
+      return false;
+
+    cryptonote::COMMAND_RPC_BICYCLE_TX_STATUS::response anchor{};
+    if (!bicycle_anchor(*m_wallet, req.network, req.txid, anchor, er))
+      return false;
+    if (anchor.state != "confirmed" && anchor.state != "pending")
+    {
+      er.code = WALLET_RPC_ERROR_CODE_WRONG_TXID;
+      er.message = "This transaction is unavailable for Bicycle settlement";
+      return false;
+    }
+
+    try
+    {
+      res.signature = m_wallet->get_tx_proof(txid, address.address, address.is_subaddress, req.message);
+      res.kind = "bicycle-payment-receipt";
+      res.version = 1;
+      res.network = req.network;
+      res.address = req.address;
+      res.message = req.message;
+      res.txid = string_tools::pod_to_hex(txid);
+      return true;
+    }
+    catch (const std::exception& e)
+    {
+      handle_rpc_exception(std::current_exception(), er, WALLET_RPC_ERROR_CODE_GENERIC_TRANSFER_ERROR);
+      return false;
+    }
+  }
+
+  bool wallet_rpc_server::on_bicycle_verify_receipt(const wallet_rpc::COMMAND_RPC_BICYCLE_VERIFY_RECEIPT::request& req, wallet_rpc::COMMAND_RPC_BICYCLE_VERIFY_RECEIPT::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    if (!m_wallet)
+      return not_open(er);
+    crypto::hash txid{};
+    cryptonote::address_parse_info address{};
+    if (!bicycle_receipt_inputs(*m_wallet, req, txid, address, er))
+      return false;
+    if (req.signature.size() < 100 || req.signature.size() > 3000)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_WRONG_SIGNATURE;
+      er.message = "Expected a Bicycle wallet proof";
+      return false;
+    }
+
+    if (!bicycle_anchor(*m_wallet, req.network, req.txid, res.anchor, er))
+      return false;
+    if (res.anchor.state != "confirmed" && res.anchor.state != "pending")
+      return true;
+
+    wallet_rpc::COMMAND_RPC_CHECK_TX_PROOF::request proof{};
+    proof.txid = req.txid;
+    proof.address = req.address;
+    proof.message = req.message;
+    proof.signature = req.signature;
+    wallet_rpc::COMMAND_RPC_CHECK_TX_PROOF::response verified{};
+    if (!on_check_tx_proof(proof, verified, er, ctx))
+      return false;
+    if (!verified.good || !verified.received)
+      return true;
+
+    // Use the canonical observation after proof verification so a chain move
+    // during the check cannot leave the caller with an earlier confirmation.
+    if (!bicycle_anchor(*m_wallet, req.network, req.txid, res.anchor, er))
+      return false;
+    res.good = res.anchor.state == "confirmed" || res.anchor.state == "pending";
+    res.received = res.good ? verified.received : 0;
+    return true;
+  }
+
+  bool wallet_rpc_server::on_bicycle_prepare_payment(const wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_PAYMENT::request& req, wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_PAYMENT::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    CHECK_IF_RESTRICTED_BACKGROUND_SYNCING();
+    if (!m_wallet->watch_only() || m_wallet->multisig())
+    {
+      er.code = WALLET_RPC_ERROR_CODE_DENIED;
+      er.message = "Bicycle payment preparation requires a watch-only wallet";
+      return false;
+    }
+    uint64_t amount = 0, max_fee = 0;
+    if (!bicycle_invoice_id(req.payment) || req.amount.size() > 32 || req.max_fee.size() > 32 ||
+        !cryptonote::parse_amount(amount, req.amount) || !amount ||
+        !cryptonote::parse_amount(max_fee, req.max_fee) || !max_fee)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_WRONG_URI;
+      er.message = "Expected an invoice ID, positive amount, and explicit fee ceiling";
+      return false;
+    }
+
+    cryptonote::address_parse_info address{};
+    if (!cryptonote::get_account_address_from_str(address, m_wallet->nettype(), req.address) || address.has_payment_id)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_WRONG_ADDRESS;
+      er.message = "Expected a Bicycle standard address or subaddress";
+      return false;
+    }
+    cryptonote::COMMAND_RPC_BICYCLE_TX_STATUS::response anchor{};
+    if (!bicycle_anchor(*m_wallet, req.network, "", anchor, er))
+      return false;
+
+    wallet_rpc::COMMAND_RPC_TRANSFER::request transfer{};
+    wallet_rpc::transfer_destination recipient{};
+    recipient.address = req.address;
+    recipient.amount = amount;
+    transfer.destinations.push_back(recipient);
+    transfer.account_index = req.account_index;
+    transfer.do_not_relay = true;
+    wallet_rpc::COMMAND_RPC_TRANSFER::response prepared{};
+    if (!on_transfer(transfer, prepared, er, ctx))
+      return false;
+    if (prepared.unsigned_txset.empty() || prepared.amount != amount || prepared.fee > max_fee)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_TX_NOT_POSSIBLE;
+      er.message = "Unsigned payment does not meet the requested amount or fee ceiling";
+      return false;
+    }
+    res.network = req.network;
+    res.payment = req.payment;
+    res.address = req.address;
+    res.amount = amount;
+    res.fee = prepared.fee;
+    res.unsigned_txset = std::move(prepared.unsigned_txset);
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
   bool wallet_rpc_server::on_check_tx_proof(const wallet_rpc::COMMAND_RPC_CHECK_TX_PROOF::request& req, wallet_rpc::COMMAND_RPC_CHECK_TX_PROOF::response& res, epee::json_rpc::error& er, const connection_context *ctx)
   {
     if (!m_wallet) return not_open(er);
