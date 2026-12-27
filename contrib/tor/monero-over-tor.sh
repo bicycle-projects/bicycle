@@ -1,32 +1,14 @@
 #!/bin/bash
 
-DIR=$(realpath $(dirname $0))
-
-echo "Checking monerod..."
-monerod=""
-for dir in \
-  . \
-  "$DIR" \
-  "$DIR/../.." \
-  "$DIR/build/release/bin" \
-  "$DIR/../../build/release/bin" \
-  "$DIR/build/Linux/master/release/bin" \
-  "$DIR/../../build/Linux/master/release/bin" \
-  "$DIR/build/Windows/master/release/bin" \
-  "$DIR/../../build/Windows/master/release/bin"
-do
-  if test -x "$dir/monerod"
-  then
-    monerod="$dir/monerod"
-    break
-  fi
-done
-if test -z "$monerod"
+# This example expects an executable from the upstream Monero project.
+# Bicycle development uses the loopback profiles described in FORK.md.
+DIR=$(realpath "$(dirname "$0")")
+daemon=${MONERO_UPSTREAM_DAEMON:-}
+if test -z "$daemon" || test ! -x "$daemon"
 then
-  echo "monerod not found"
+  echo "Set MONERO_UPSTREAM_DAEMON to an executable upstream Monero daemon path."
   exit 1
 fi
-echo "Found: $monerod"
 
 TORDIR="$DIR/monero-over-tor"
 TORRC="$TORDIR/torrc"
@@ -64,9 +46,9 @@ then
   exit 1
 fi
 
-echo "Starting monerod..."
+echo "Starting the upstream daemon..."
 HOSTNAME=$(cat "$HOSTNAMEFILE")
-"$monerod" \
+"$daemon" \
   --anonymous-inbound "$HOSTNAME":18083,127.0.0.1:18083,25 --tx-proxy tor,127.0.0.1:9050,10 \
   --add-priority-node zbjkbsxc5munw3qusl7j2hpcmikhqocdf4pqhnhtpzw5nt5jrmofptid.onion:18083 \
   --add-priority-node 2xmrnode5itf65lz.onion:18083 \
@@ -75,7 +57,7 @@ ready=0
 for i in `seq 10`
 do
   sleep 1
-  status=$("$monerod" status)
+  status=$("$daemon" status)
   echo "$status" | grep -q "Height:"
   if test $? = 0
   then
@@ -85,7 +67,7 @@ do
 done
 if test "$ready" = 0
 then
-  echo "Error starting monerod"
+  echo "Error starting the upstream daemon"
   tail -n 400 "$HOME/.bitmonero/bitmonero.log" | grep -Ev stacktrace\|"Error: Couldn't connect to daemon:"\|"src/daemon/main.cpp:.*Monero\ \'" | tail -n 20
   exit 1
 fi

@@ -2,18 +2,18 @@
 set -euo pipefail
 
 if (( $# > 1 )); then
-    printf 'Usage: %s [path/to/monerod]\n' "$0" >&2
+    printf 'Usage: %s [path/to/bicycled]\n' "$0" >&2
     exit 2
 fi
 
 repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-daemon=${1:-"$repo_dir/build/upstream-v0.18.5.5/monerod"}
-data_dir=${MONERO_DEVNET_DATA_DIR:-"$repo_dir/build/fork-devnet"}
-p2p_port=${MONERO_DEVNET_P2P_PORT:-48080}
-rpc_port=${MONERO_DEVNET_RPC_PORT:-48081}
+daemon=${1:-"$repo_dir/build/fork-source/bin/bicycled"}
+data_dir=${BICYCLE_DEVNET_DATA_DIR:-"$repo_dir/build/bicycle-devnet"}
+p2p_port=${BICYCLE_DEVNET_P2P_PORT:-48080}
+rpc_port=${BICYCLE_DEVNET_RPC_PORT:-48081}
 
 if [[ ! -f "$daemon" || ! -x "$daemon" ]]; then
-    printf 'Pass the path to an executable monerod. Could not run %s\n' "$daemon" >&2
+    printf 'Pass the path to an executable bicycled. Could not run %s\n' "$daemon" >&2
     exit 1
 fi
 
