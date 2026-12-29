@@ -32,6 +32,8 @@ set(cryptonote_core_sources
   tx_pool.cpp
   tx_sanity_check.cpp
   cryptonote_tx_utils.cpp
+  pedders_reward.cpp
+  wheel_reward.cpp
   tx_verification_utils.cpp
 )
 

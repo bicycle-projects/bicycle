@@ -77,9 +77,9 @@ namespace
     using command_line::get_arg;
     using cryptonote::core_rpc_server;
     using namespace nodetool;
-    if (!get_arg(vm, cryptonote::arg_regtest_on))
-      return false;
     const auto mode = get_arg(vm, arg_bicycle_peers);
+    if (!get_arg(vm, cryptonote::arg_regtest_on))
+      return mode.empty() && !get_arg(vm, cryptonote::arg_stagenet_on);
     if (get_arg(vm, cryptonote::arg_offline))
       return mode.empty();
 
@@ -308,7 +308,7 @@ int main(int argc, char const * argv[])
 
     if (!bicycle_network_options(vm))
     {
-      std::cerr << "Bicycle requires offline regtest or an explicitly configured loopback producer or follower" << ENDL;
+      std::cerr << "Bicycle supports mainnet, testnet, offline regtest, and regtest with explicitly configured loopback peers" << ENDL;
       return 1;
     }
 

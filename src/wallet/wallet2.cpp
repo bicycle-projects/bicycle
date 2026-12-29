@@ -262,6 +262,7 @@ struct options {
   const command_line::arg_descriptor<bool> daemon_ssl_allow_chained = {"daemon-ssl-allow-chained", tools::wallet2::tr("Allow user (via --daemon-ssl-ca-certificates) chain certificates"), false};
   const command_line::arg_descriptor<bool> testnet = {"testnet", tools::wallet2::tr("For testnet. Daemon must also be launched with --testnet flag"), false};
   const command_line::arg_descriptor<bool> stagenet = {"stagenet", tools::wallet2::tr("For stagenet. Daemon must also be launched with --stagenet flag"), false};
+  const command_line::arg_descriptor<bool> regtest = {"regtest", tools::wallet2::tr("Use the private Bicycle development chain"), false};
   const command_line::arg_descriptor<std::string, false, true, 2> shared_ringdb_dir = {
     "shared-ringdb-dir", tools::wallet2::tr("Set shared ring database path"),
     get_default_ringdb_path(),
@@ -323,9 +324,7 @@ std::string get_weight_string(const cryptonote::transaction &tx, size_t blob_siz
 
 std::unique_ptr<tools::wallet2> make_basic(const boost::program_options::variables_map& vm, bool unattended, const options& opts, const std::function<boost::optional<tools::password_container>(const char *, bool)> &password_prompter)
 {
-  const bool testnet = command_line::get_arg(vm, opts.testnet);
-  const bool stagenet = command_line::get_arg(vm, opts.stagenet);
-  const network_type nettype = testnet ? TESTNET : stagenet ? STAGENET : MAINNET;
+  const network_type nettype = tools::wallet2::get_network_type_from_args(vm);
   const uint64_t kdf_rounds = command_line::get_arg(vm, opts.kdf_rounds);
   THROW_WALLET_EXCEPTION_IF(kdf_rounds == 0, tools::error::wallet_internal_error, "KDF rounds must not be 0");
 
@@ -541,9 +540,7 @@ boost::optional<tools::password_container> get_password(const boost::program_opt
 
 std::pair<std::unique_ptr<tools::wallet2>, tools::password_container> generate_from_json(const std::string& json_file, const boost::program_options::variables_map& vm, bool unattended, const options& opts, const std::function<boost::optional<tools::password_container>(const char *, bool)> &password_prompter)
 {
-  const bool testnet = command_line::get_arg(vm, opts.testnet);
-  const bool stagenet = command_line::get_arg(vm, opts.stagenet);
-  const network_type nettype = testnet ? TESTNET : stagenet ? STAGENET : MAINNET;
+  const network_type nettype = tools::wallet2::get_network_type_from_args(vm);
 
   /* GET_FIELD_FROM_JSON_RETURN_ON_ERROR Is a generic macro that can return
   false. Gcc will coerce this into unique_ptr(nullptr), but clang correctly
@@ -1287,6 +1284,17 @@ wallet2::~wallet2()
   deinit();
 }
 
+network_type wallet2::get_network_type_from_args(const boost::program_options::variables_map& vm)
+{
+  const options opts{};
+  const bool testnet = command_line::get_arg(vm, opts.testnet);
+  const bool stagenet = command_line::get_arg(vm, opts.stagenet);
+  const bool regtest = command_line::get_arg(vm, opts.regtest);
+  THROW_WALLET_EXCEPTION_IF(testnet + stagenet + regtest > 1, error::wallet_internal_error,
+      tr("Choose only one of --testnet, --stagenet, and --regtest"));
+  return testnet ? TESTNET : stagenet ? STAGENET : regtest ? FAKECHAIN : MAINNET;
+}
+
 bool wallet2::has_testnet_option(const boost::program_options::variables_map& vm)
 {
   return command_line::get_arg(vm, options().testnet);
@@ -1338,6 +1346,7 @@ void wallet2::init_options(boost::program_options::options_description& desc_par
   command_line::add_arg(desc_params, opts.daemon_ssl_allow_chained);
   command_line::add_arg(desc_params, opts.testnet);
   command_line::add_arg(desc_params, opts.stagenet);
+  command_line::add_arg(desc_params, opts.regtest);
   command_line::add_arg(desc_params, opts.shared_ringdb_dir);
   command_line::add_arg(desc_params, opts.kdf_rounds);
   mms::message_store::init_options(desc_params);
@@ -1532,7 +1541,7 @@ bool wallet2::reconnect_device()
   bool r = true;
   hw::device &hwdev = lookup_device(m_device_name);
   hwdev.set_name(m_device_name);
-  hwdev.set_network_type(m_nettype);
+  hwdev.set_network_type(m_nettype == FAKECHAIN ? MAINNET : m_nettype);
   hwdev.set_derivation_path(m_device_derivation_path);
   hwdev.set_callback(get_device_callback());
   r = hwdev.init();
@@ -4780,7 +4789,8 @@ boost::optional<wallet2::keys_file_data> wallet2::get_keys_file_data(const crypt
   value2.SetInt(m_auto_low_priority ? 1 : 0);
   json.AddMember("auto_low_priority", value2, json.GetAllocator());
 
-  value2.SetUint(m_nettype);
+  // Existing private-chain wallet files used the mainnet key-file tag.
+  value2.SetUint(m_nettype == FAKECHAIN ? MAINNET : m_nettype);
   json.AddMember("nettype", value2, json.GetAllocator());
 
   value2.SetInt(m_segregate_pre_fork_outputs ? 1 : 0);
@@ -5245,12 +5255,13 @@ bool wallet2::load_keys_buf(const std::string& keys_buf, const epee::wipeable_st
     m_confirm_export_overwrite = field_confirm_export_overwrite;
     GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, auto_low_priority, int, Int, false, true);
     m_auto_low_priority = field_auto_low_priority;
-    GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, nettype, uint8_t, Uint, false, static_cast<uint8_t>(m_nettype));
+    const network_type keyfile_network = m_nettype == FAKECHAIN ? MAINNET : m_nettype;
+    GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, nettype, uint8_t, Uint, false, static_cast<uint8_t>(keyfile_network));
     // The network type given in the program argument is inconsistent with the network type saved in the wallet
-    THROW_WALLET_EXCEPTION_IF(static_cast<uint8_t>(m_nettype) != field_nettype, error::wallet_internal_error,
+    THROW_WALLET_EXCEPTION_IF(static_cast<uint8_t>(keyfile_network) != field_nettype, error::wallet_internal_error,
     (boost::format("%s wallet cannot be opened as %s wallet")
     % (field_nettype == 0 ? "Mainnet" : field_nettype == 1 ? "Testnet" : "Stagenet")
-    % (m_nettype == MAINNET ? "mainnet" : m_nettype == TESTNET ? "testnet" : "stagenet")).str());
+    % (m_nettype == MAINNET ? "mainnet" : m_nettype == TESTNET ? "testnet" : m_nettype == FAKECHAIN ? "regtest" : "stagenet")).str());
     GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, segregate_pre_fork_outputs, int, Int, false, true);
     m_segregate_pre_fork_outputs = field_segregate_pre_fork_outputs;
     GET_FIELD_FROM_JSON_RETURN_ON_ERROR(json, key_reuse_mitigation2, int, Int, false, true);
@@ -5385,7 +5396,7 @@ bool wallet2::load_keys_buf(const std::string& keys_buf, const epee::wipeable_st
     LOG_PRINT_L0("Account on device. Initing device...");
     hw::device &hwdev = lookup_device(m_device_name);
     THROW_WALLET_EXCEPTION_IF(!hwdev.set_name(m_device_name), error::wallet_internal_error, "Could not set device name " + m_device_name);
-    hwdev.set_network_type(m_nettype);
+    hwdev.set_network_type(m_nettype == FAKECHAIN ? MAINNET : m_nettype);
     hwdev.set_derivation_path(m_device_derivation_path);
     hwdev.set_callback(get_device_callback());
     THROW_WALLET_EXCEPTION_IF(!hwdev.init(), error::wallet_internal_error, "Could not initialize the device " + m_device_name);
@@ -5922,7 +5933,7 @@ void wallet2::restore(const std::string& wallet_, const epee::wipeable_string& p
 
   auto &hwdev = lookup_device(device_name);
   hwdev.set_name(device_name);
-  hwdev.set_network_type(m_nettype);
+  hwdev.set_network_type(m_nettype == FAKECHAIN ? MAINNET : m_nettype);
   hwdev.set_derivation_path(m_device_derivation_path);
   hwdev.set_callback(get_device_callback());
 
@@ -6415,8 +6426,8 @@ bool wallet2::check_hard_fork_version(cryptonote::network_type nettype, const st
   const hardfork_t *wallet_hard_forks = nettype == TESTNET ? testnet_hard_forks
     : nettype == STAGENET ? stagenet_hard_forks : mainnet_hard_forks;
 
-  // The Bicycle development daemon advertises the exact sparse version schedule.
-  if (nettype == MAINNET)
+  // Bicycle uses a sparse version schedule on mainnet, testnet, and regtest.
+  if (nettype == MAINNET || nettype == TESTNET || nettype == FAKECHAIN)
   {
     const bool compatible = daemon_hard_forks.size() == wallet_num_hard_forks &&
       std::equal(daemon_hard_forks.begin(), daemon_hard_forks.end(), wallet_hard_forks,
@@ -6864,7 +6875,7 @@ void wallet2::trim_hashchain()
 }
 //----------------------------------------------------------------------------------------------------
 void wallet2::check_genesis(const crypto::hash& genesis_hash) const {
-  std::string what("Genesis block mismatch. You probably use wallet without testnet (or stagenet) flag with blockchain from test (or stage) network or vice versa");
+  std::string what("Genesis block mismatch. Select the wallet's chain with --testnet, --stagenet, or --regtest as appropriate");
 
   THROW_WALLET_EXCEPTION_IF(genesis_hash != m_blockchain.genesis(), error::wallet_internal_error, what);
 }
@@ -13907,19 +13918,14 @@ uint64_t wallet2::get_daemon_blockchain_target_height(string &err)
 
 uint64_t wallet2::get_approximate_blockchain_height() const
 {
-  // A manually mined development chain has no wall-clock height estimate.
-  if (m_nettype == MAINNET)
+  // Bicycle's fork schedule does not encode a wall-clock height estimate.
+  if (m_nettype != STAGENET)
     return 0;
-  const size_t wallet_num_hard_forks = m_nettype == TESTNET  ? num_testnet_hard_forks
-                                     : m_nettype == STAGENET ? num_stagenet_hard_forks
-                                     :                         num_mainnet_hard_forks;
-  const hardfork_t *wallet_hard_forks = m_nettype == TESTNET  ? testnet_hard_forks
-                                      : m_nettype == STAGENET ? stagenet_hard_forks
-                                      :                         mainnet_hard_forks;
+  const auto& latest_fork = stagenet_hard_forks[num_stagenet_hard_forks - 1];
   // time of latest fork
-  const time_t fork_time = wallet_hard_forks[wallet_num_hard_forks-1].time;
+  const time_t fork_time = latest_fork.time;
   // latest fork block
-  const uint64_t fork_block = wallet_hard_forks[wallet_num_hard_forks-1].height;
+  const uint64_t fork_block = latest_fork.height;
   // avg seconds per block
   const int seconds_per_block = DIFFICULTY_TARGET_V2;
   // Calculated blockchain height
@@ -13927,8 +13933,7 @@ uint64_t wallet2::get_approximate_blockchain_height() const
   const time_t now = time(NULL);
   if (now > fork_time)
     approx_blockchain_height += (now - fork_time) / seconds_per_block;
-  // testnet and stagenet got some huge rollbacks, so the estimation is way off
-  const uint64_t approximate_rolled_back_blocks = m_nettype == TESTNET ? 26600 : m_nettype == STAGENET ? 48600 : 33600;
+  const uint64_t approximate_rolled_back_blocks = 48600;
   if (approx_blockchain_height > approximate_rolled_back_blocks)
     approx_blockchain_height -= approximate_rolled_back_blocks;
   LOG_PRINT_L2("Calculated blockchain height: " << approx_blockchain_height);
@@ -16262,7 +16267,8 @@ uint64_t wallet2::get_segregation_fork_height() const
     return TESTNET_SEGREGATION_FORK_HEIGHT;
   if (m_nettype == STAGENET)
     return STAGENET_SEGREGATION_FORK_HEIGHT;
-  THROW_WALLET_EXCEPTION_IF(m_nettype != MAINNET, tools::error::wallet_internal_error, "Invalid network type");
+  THROW_WALLET_EXCEPTION_IF(m_nettype != MAINNET && m_nettype != FAKECHAIN,
+      tools::error::wallet_internal_error, "Invalid network type");
 
   if (m_segregation_height > 0)
     return m_segregation_height;

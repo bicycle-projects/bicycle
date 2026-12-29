@@ -60,3 +60,36 @@ The pilot integration check in `~/bicycle/scripts/check-institutions.py` covers 
 Run the local producer with `--regtest --bicycle-peers producer --in-peers 2 --out-peers 0`. A follower uses `--regtest --bicycle-peers follower --restricted-rpc --in-peers 0 --out-peers 1` with one `--add-exclusive-node 127.0.0.1:<port>` endpoint reached through an SSH tunnel. Both profiles require loopback binds and disabled ZMQ. Use the same fixed test difficulty and keep the fakechain database across restarts.
 
 Restricted Bicycle followers validate and sync blocks. Mining and block-production RPCs are available only on the producer service. The development genesis and block validation rules apply across both modes. Lifecycle commands and bundle instructions are in the Bicycle app’s README.
+
+## Pedders block reward
+
+Bicycle mainnet pays Pedders from block 1. Its genesis block is `9f14730a39d911edf3870ddbe8d666bb7e54f64f3c68249efe87cf27facf78ba`. The genesis coinbase records the public payout address in its extra field. At startup, the daemon checks the address commitment, the pinned genesis hash, and the genesis in the selected database.
+
+The mainnet recipient is `V5785VRpg4RjZge1gxgx5MdXcm7K5yz9WfibbRusqg2qFPbLUbicdnTFmWvhSLog88HPX8YpDFoPhPPQKx7pN9Mj9v2ZhXRcrj`. It encodes the same public spend and view keys as the supplied Monero-format address.
+
+Use a fresh mainnet data directory and mainnet peers. The existing private pilot keeps its genesis and peer identifier. When upgrading a private pilot wallet to this source, use `--regtest` in the wallet CLI or set `regtest=1` in the wallet RPC configuration.
+
+From the configured height, Pedders receives 5% of the block subsidy rounded down to the nearest atomic unit. The outputs use the normal coinbase maturity. The Pedders output is identifiable on chain so validators can check both the amount and the recipient. Mining clients using the daemon's block template receive the correct coinbase automatically. Clients that construct coinbase transactions themselves need to implement the same output rule.
+
+Use `--testnet` with a new data directory to exercise the independent Bicycle testnet. Its P2P and RPC defaults are `44432` and `44433`, and its wallets use a testnet address prefix. The Bicycle daemon can connect to Bicycle peers supplied with `--add-peer`.
+
+Testnet pays Pedders from block 1 to `R4aZf45hMWs4RZYUB5oajz2rhwbUkskeB8Zu3Jh7YuWGWd3EqZHVaPA2qwoSwzaXYz6sVe7iRRo93VYC4LjFJnJb18kZxy9uaW`. Its payout settings are in [`src/cryptonote_core/pedders_reward.cpp`](src/cryptonote_core/pedders_reward.cpp).
+
+## Wheel node operator rewards
+
+On mainnet and testnet from block 1, an eligible Wheel receives 20% of the block subsidy, Pedders receives 5%, and the miner receives the remaining 75% plus all transaction fees. The coinbase contains an output for each recipient. When the miner has no valid Wheel certificate, the Wheel share stays unissued and mining can continue. Payout amounts are rounded down to atomic units, with rounding remainder included in the miner's share.
+
+- Wheel opens a free session when `bicycled` starts with `--wheel-address` and `--wheel-coordinator`. It uses one observed public IP per session. A second daemon sharing the same IP receives an already-running message. The daemon shows its queue position and estimated payout height.
+- The coordinator uses recent accepted check-ins to choose a recipient and signs certificates with the authority pinned to that network. Validators check the signature, genesis, block height, parent, validity window, amount, and recipient independently.
+- The oldest eligible daemon is selected first. When a daemon leaves or its check expires, the next certificate goes to the next eligible daemon. An issued certificate remains valid for its signed block time window. Operators who reconnect after losing eligibility rejoin at the end after passing a new check.
+- Order eligible daemons by the height they joined, last received a reward, or requalified, whichever is most recent. Use the confirmed registration ID to break ties. Recompute the estimate after each accepted block and roll queue updates back if the chain reorganizes.
+
+Wheel leases expire 90 seconds after the last accepted check. A graceful shutdown releases the IP immediately. The private development chain uses the queue preview. Mainnet and testnet use separate Ed25519 authorities. Changing the mainnet authority after launch requires a coordinated consensus upgrade.
+
+```sh
+bicycled --testnet --wheel-address YOUR_TESTNET_ADDRESS --wheel-coordinator https://wheel.example.org
+```
+
+Mainnet and testnet miners can set `--wheel-coordinator` without a payout address to fetch certificates for block templates.
+
+For a mainnet daemon, use a fresh data directory and a reachable Bicycle bootstrap peer supplied with `--add-peer` or `--seed-node`. Verify the genesis hash above before opening wallets or enabling mining. Public network peers and coordinator URLs are part of the deployment configuration.

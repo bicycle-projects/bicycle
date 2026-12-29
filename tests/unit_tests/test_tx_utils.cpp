@@ -33,13 +33,150 @@
 #include <vector>
 
 #include "common/util.h"
+#include "cryptonote_basic/account.h"
 #include "cryptonote_basic/cryptonote_basic.h"
+#include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_core/cryptonote_tx_utils.h"
+#include "cryptonote_core/pedders_reward.h"
+#include "cryptonote_core/wheel_reward.h"
+#include "string_tools.h"
 
 namespace
 {
   uint64_t const TEST_FEE = 5000000000; // 5 * 10^9
+}
+
+TEST(pedders_reward, preserves_emission_and_miner_fees)
+{
+  cryptonote::account_base miner, pedders;
+  miner.generate();
+  pedders.generate();
+
+  constexpr uint64_t height = 50;
+  constexpr uint64_t generated_coins = 17592186044415;
+  constexpr uint64_t block_weight = 300;
+  constexpr uint64_t median_weight = 300000;
+  constexpr uint8_t hard_fork = 16;
+  const crypto::hash previous = crypto::cn_fast_hash("previous", 8);
+  uint64_t subsidy = 0;
+  ASSERT_TRUE(cryptonote::get_block_reward(median_weight, block_weight, generated_coins, subsidy, hard_fork));
+
+  for (const auto network : {cryptonote::MAINNET, cryptonote::TESTNET})
+  {
+    const std::string address = pedders.get_public_address_str(network);
+    cryptonote::address_parse_info parsed{};
+    ASSERT_TRUE(cryptonote::get_account_address_from_str(parsed, network, address));
+    ASSERT_FALSE(cryptonote::get_account_address_from_str(parsed,
+        network == cryptonote::MAINNET ? cryptonote::TESTNET : cryptonote::MAINNET, address));
+    ASSERT_TRUE(cryptonote::get_account_address_from_str(parsed, network, address));
+    const cryptonote::pedders_reward_config settings{height, parsed.address};
+    const auto& miner_address = miner.get_keys().m_account_address;
+    cryptonote::transaction before, active;
+
+    ASSERT_TRUE(cryptonote::construct_miner_tx(height - 1, median_weight, generated_coins,
+        block_weight, TEST_FEE, miner_address, before, {}, 1, hard_fork, settings.recipient_at(height - 1), previous));
+    ASSERT_EQ(1u, before.vout.size());
+    EXPECT_EQ(subsidy + TEST_FEE, before.vout.front().amount);
+
+    const cryptonote::blobdata reserved_nonce(16, '\0');
+    ASSERT_TRUE(cryptonote::construct_miner_tx(height, median_weight, generated_coins,
+        block_weight, TEST_FEE, miner_address, active, reserved_nonce, 1, hard_fork, settings.recipient_at(height), previous));
+    ASSERT_EQ(2u, active.vout.size());
+    EXPECT_EQ(subsidy - subsidy / 20 + TEST_FEE, active.vout[0].amount);
+    EXPECT_EQ(subsidy / 20, active.vout[1].amount);
+    EXPECT_EQ(TX_EXTRA_NONCE, active.extra.at(1 + sizeof(crypto::public_key)));
+
+    const cryptonote::pedders_payout payout{parsed.address, previous};
+    ASSERT_TRUE(cryptonote::check_pedders_output(active, payout, height, subsidy / 20));
+    EXPECT_FALSE(cryptonote::check_pedders_output(before, payout, height, subsidy / 20));
+    EXPECT_FALSE(cryptonote::check_pedders_output(active, payout, height + 1, subsidy / 20));
+    EXPECT_FALSE(cryptonote::check_pedders_output(active, {miner_address, previous}, height, subsidy / 20));
+
+    std::vector<size_t> received;
+    uint64_t paid = 0;
+    ASSERT_TRUE(cryptonote::lookup_acc_outs(pedders.get_keys(), active, received, paid));
+    EXPECT_EQ((std::vector<size_t>{1}), received);
+    EXPECT_EQ(subsidy / 20, paid);
+    received.clear();
+    ASSERT_TRUE(cryptonote::lookup_acc_outs(miner.get_keys(), active, received, paid));
+    EXPECT_EQ((std::vector<size_t>{0}), received);
+
+    ++active.vout[0].amount;
+    --active.vout[1].amount;
+    EXPECT_FALSE(cryptonote::check_pedders_output(active, payout, height, subsidy / 20));
+  }
+  EXPECT_EQ(0u, cryptonote::pedders_reward_amount(19));
+  EXPECT_EQ(1u, cryptonote::pedders_reward_amount(20));
+}
+
+TEST(pedders_reward, mainnet_genesis_commits_to_the_recipient)
+{
+  const auto& mainnet = cryptonote::get_config(cryptonote::MAINNET);
+  const auto& regtest = cryptonote::get_config(cryptonote::FAKECHAIN);
+  cryptonote::block mainnet_genesis, regtest_genesis;
+  ASSERT_TRUE(cryptonote::generate_genesis_block(mainnet_genesis, mainnet.GENESIS_TX, mainnet.GENESIS_NONCE));
+  ASSERT_TRUE(cryptonote::generate_genesis_block(regtest_genesis, regtest.GENESIS_TX, regtest.GENESIS_NONCE));
+  EXPECT_EQ(::config::mainnet::GENESIS_HASH, epee::string_tools::pod_to_hex(cryptonote::get_block_hash(mainnet_genesis)));
+  EXPECT_EQ("0d750233eac29b1a44f33c402affabb92f3a84757b6d36537f477d24a8e4e454",
+      epee::string_tools::pod_to_hex(cryptonote::get_block_hash(regtest_genesis)));
+  EXPECT_NE(mainnet.NETWORK_ID, regtest.NETWORK_ID);
+
+  cryptonote::pedders_reward_config reward;
+  ASSERT_TRUE(cryptonote::load_pedders_reward(cryptonote::MAINNET, reward));
+  EXPECT_EQ(1u, reward.activation_height);
+  EXPECT_TRUE(cryptonote::check_mainnet_pedders_genesis(mainnet_genesis.miner_tx, reward.recipient));
+  EXPECT_FALSE(cryptonote::check_mainnet_pedders_genesis(regtest_genesis.miner_tx, reward.recipient));
+
+  cryptonote::account_base different_recipient;
+  different_recipient.generate();
+  EXPECT_FALSE(cryptonote::check_mainnet_pedders_genesis(mainnet_genesis.miner_tx,
+      different_recipient.get_keys().m_account_address));
+}
+
+TEST(wheel_reward, verifies_a_testnet_certificate_and_constructs_three_payouts)
+{
+  // This signed fixture uses zero hashes, so it cannot authorize a payout on a real chain.
+  constexpr char raw_certificate[] =
+    "62696379636c652d776865656c2d76313ae80300000000000042040000000000005234615a59387a43557461677034"
+    "5774774d5344765256717766776846583661645648703661444c4e565662696e7433593576787743725a56734a5179"
+    "3768465064677569754744684675515a5a386a56507058557673473945594b47634265447152812e42431db34257c7"
+    "31cf5b0705e9be583f5a4a2d8b0d46a615d28b5ab71dcfe234f17631a80c2d4f737df2a788f9a5b8354e76ca76ae87"
+    "464d34c3ab6d01";
+  std::string certificate;
+  ASSERT_TRUE(epee::string_tools::parse_hexstr_to_binbuff(raw_certificate, certificate));
+  cryptonote::account_public_address recipient{};
+  ASSERT_TRUE(cryptonote::check_wheel_certificate(certificate, cryptonote::TESTNET,
+      42, 1050, crypto::null_hash, crypto::null_hash, recipient));
+  EXPECT_FALSE(cryptonote::check_wheel_certificate(certificate, cryptonote::TESTNET,
+      43, 1050, crypto::null_hash, crypto::null_hash, recipient));
+  EXPECT_FALSE(cryptonote::check_wheel_certificate(certificate, cryptonote::TESTNET,
+      42, 1091, crypto::null_hash, crypto::null_hash, recipient));
+
+  cryptonote::account_base miner;
+  miner.generate();
+  cryptonote::pedders_reward_config pedders;
+  ASSERT_TRUE(cryptonote::load_pedders_reward(cryptonote::TESTNET, pedders));
+  ASSERT_NE(nullptr, pedders.recipient_at(42));
+  const cryptonote::wheel_coinbase wheel{certificate, recipient};
+  uint64_t subsidy = 0;
+  ASSERT_TRUE(cryptonote::get_block_reward(300000, 400, 17592186044415, subsidy, 16));
+
+  cryptonote::transaction tx;
+  ASSERT_TRUE(cryptonote::construct_miner_tx(42, 300000, 17592186044415, 400,
+      TEST_FEE, miner.get_keys().m_account_address, tx, {}, 1, 16, pedders.recipient_at(42), crypto::null_hash, &wheel));
+  ASSERT_EQ(3u, tx.vout.size());
+  EXPECT_EQ(subsidy - subsidy / 20 - subsidy / 5 + TEST_FEE, tx.vout[0].amount);
+  EXPECT_EQ(subsidy / 20, tx.vout[1].amount);
+  EXPECT_EQ(subsidy / 5, tx.vout[2].amount);
+  const std::vector<cryptonote::coinbase_payout> expected{
+    {pedders.recipient, subsidy / 20, cryptonote::coinbase_payout_type::pedders},
+    {recipient, subsidy / 5, cryptonote::coinbase_payout_type::wheel},
+  };
+  EXPECT_TRUE(cryptonote::check_coinbase_payouts(tx, expected, 42, crypto::null_hash));
+  ++tx.vout[0].amount;
+  --tx.vout[2].amount;
+  EXPECT_FALSE(cryptonote::check_coinbase_payouts(tx, expected, 42, crypto::null_hash));
 }
 
 TEST(parse_tx_extra, handles_empty_extra)

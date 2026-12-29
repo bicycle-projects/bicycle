@@ -263,19 +263,34 @@ namespace config
   // Multisig
   const uint32_t MULTISIG_MAX_SIGNERS{16};
 
+  namespace mainnet
+  {
+    boost::uuids::uuid const NETWORK_ID = { {
+        0x9f, 0x14, 0x73, 0x0a, 0x39, 0xd9, 0x11, 0xed, 0xf3, 0x87, 0x0d, 0xdb, 0xe8, 0xd6, 0x66, 0xbb
+      } };
+    std::string const GENESIS_TX =
+      "013c01ff0001ffffffffffff03029b2e4c0281c0b02e7c53291a94d1d0cbff8883f8024f5142ee494ffbbd088071a001"
+      "017767aafcde9be00dcfd098715ebcf7f410daebc582fda69d24a28e9d0bc890d1027d62696379636c652d6d61696e6e"
+      "65742d706564646572732d76313a56353738355652706734526a5a67653167786778354d6458636d374b35797a395766"
+      "696262527573716732714650624c55626963646e54466d577668534c6f67383848505838597044466f50685050514b78"
+      "37704e394d6a3976325a68585263726a";
+    uint32_t const GENESIS_NONCE = 43431002;
+    constexpr char GENESIS_HASH[] = "9f14730a39d911edf3870ddbe8d666bb7e54f64f3c68249efe87cf27facf78ba";
+  }
+
   namespace testnet
   {
-    uint64_t const CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX = 53;
-    uint64_t const CRYPTONOTE_PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX = 54;
-    uint64_t const CRYPTONOTE_PUBLIC_SUBADDRESS_BASE58_PREFIX = 63;
-    uint16_t const P2P_DEFAULT_PORT = 28080;
-    uint16_t const RPC_DEFAULT_PORT = 28081;
-    uint16_t const ZMQ_RPC_DEFAULT_PORT = 28082;
+    uint64_t const CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX = 44431;
+    uint64_t const CRYPTONOTE_PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX = 44432;
+    uint64_t const CRYPTONOTE_PUBLIC_SUBADDRESS_BASE58_PREFIX = 44433;
+    uint16_t const P2P_DEFAULT_PORT = 44432;
+    uint16_t const RPC_DEFAULT_PORT = 44433;
+    uint16_t const ZMQ_RPC_DEFAULT_PORT = 44435;
     boost::uuids::uuid const NETWORK_ID = { {
-        0x12 ,0x30, 0xF1, 0x71 , 0x61, 0x04 , 0x41, 0x61, 0x17, 0x31, 0x00, 0x82, 0x16, 0xA1, 0xA1, 0x11
-      } }; // Bender's daydream
+        0x1e, 0xda, 0x95, 0x2f, 0x9e, 0xee, 0x46, 0x1a, 0xb0, 0xc6, 0xee, 0xd5, 0x94, 0xa1, 0x0f, 0xab
+      } };
     std::string const GENESIS_TX = "013c01ff0001ffffffffffff03029b2e4c0281c0b02e7c53291a94d1d0cbff8883f8024f5142ee494ffbbd08807121017767aafcde9be00dcfd098715ebcf7f410daebc582fda69d24a28e9d0bc890d1";
-    uint32_t const GENESIS_NONCE = 10001;
+    uint32_t const GENESIS_NONCE = 44431001;
   }
 
   namespace stagenet
@@ -318,7 +333,7 @@ namespace cryptonote
   };
   inline const config_t& get_config(network_type nettype)
   {
-    static const config_t mainnet = {
+    static const config_t fakechain = {
       ::config::CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX,
       ::config::CRYPTONOTE_PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX,
       ::config::CRYPTONOTE_PUBLIC_SUBADDRESS_BASE58_PREFIX,
@@ -328,6 +343,17 @@ namespace cryptonote
       ::config::NETWORK_ID,
       ::config::GENESIS_TX,
       ::config::GENESIS_NONCE
+    };
+    static const config_t mainnet = {
+      ::config::CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX,
+      ::config::CRYPTONOTE_PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX,
+      ::config::CRYPTONOTE_PUBLIC_SUBADDRESS_BASE58_PREFIX,
+      ::config::P2P_DEFAULT_PORT,
+      ::config::RPC_DEFAULT_PORT,
+      ::config::ZMQ_RPC_DEFAULT_PORT,
+      ::config::mainnet::NETWORK_ID,
+      ::config::mainnet::GENESIS_TX,
+      ::config::mainnet::GENESIS_NONCE
     };
     static const config_t testnet = {
       ::config::testnet::CRYPTONOTE_PUBLIC_ADDRESS_BASE58_PREFIX,
@@ -356,7 +382,7 @@ namespace cryptonote
       case MAINNET: return mainnet;
       case TESTNET: return testnet;
       case STAGENET: return stagenet;
-      case FAKECHAIN: return mainnet;
+      case FAKECHAIN: return fakechain;
       default: throw std::runtime_error("Invalid network type");
     }
   };

@@ -58,6 +58,7 @@
 #include "rpc/core_rpc_server_commands_defs.h"
 #include "cryptonote_basic/difficulty.h"
 #include "cryptonote_tx_utils.h"
+#include "pedders_reward.h"
 #include "tx_verification_utils.h"
 #include "cryptonote_basic/verification_context.h"
 #include "crypto/hash.h"
@@ -396,6 +397,7 @@ namespace cryptonote
      */
     bool create_block_template(block& b, const account_public_address& miner_address, difficulty_type& di, uint64_t& height, uint64_t& expected_reward, const blobdata& ex_nonce, uint64_t &seed_height, crypto::hash &seed_hash, bool include_sensitive = true);
     bool create_block_template(block& b, const crypto::hash *from_block, const account_public_address& miner_address, difficulty_type& di, uint64_t& height, uint64_t& expected_reward, const blobdata& ex_nonce, uint64_t &seed_height, crypto::hash &seed_hash, bool include_sensitive = true);
+    void set_wheel_certificate(std::string certificate);
 
     /**
      * @brief gets data required to create a block template and start mining on it
@@ -1223,6 +1225,8 @@ namespace cryptonote
     HardFork *m_hardfork;
 
     network_type m_nettype;
+    pedders_reward_config m_pedders_reward;
+    std::string m_wheel_certificate;
     bool m_offline;
     difficulty_type m_fixed_difficulty;
 

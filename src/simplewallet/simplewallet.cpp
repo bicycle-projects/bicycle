@@ -4243,14 +4243,16 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
     m_electrum_seed.wipe();
   });
 
-  const bool testnet = tools::wallet2::has_testnet_option(vm);
-  const bool stagenet = tools::wallet2::has_stagenet_option(vm);
-  if (testnet && stagenet)
+  network_type nettype;
+  try
   {
-    fail_msg_writer() << tr("Can't specify more than one of --testnet and --stagenet");
+    nettype = tools::wallet2::get_network_type_from_args(vm);
+  }
+  catch (const std::exception& error)
+  {
+    fail_msg_writer() << error.what();
     return false;
   }
-  const network_type nettype = testnet ? TESTNET : stagenet ? STAGENET : MAINNET;
 
   epee::wipeable_string multisig_keys;
   epee::wipeable_string password;

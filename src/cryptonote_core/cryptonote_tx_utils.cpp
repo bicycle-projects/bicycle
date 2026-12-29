@@ -28,6 +28,7 @@
 // 
 // Parts of this file are originally copyright (c) 2012-2013 The Cryptonote developers
 
+#include <limits>
 #include <unordered_set>
 #include <random>
 #include "include_base_utils.h"
@@ -37,6 +38,8 @@ using namespace epee;
 
 #include "common/apply_permutation.h"
 #include "cryptonote_tx_utils.h"
+#include "pedders_reward.h"
+#include "wheel_reward.h"
 #include "cryptonote_config.h"
 #include "blockchain.h"
 #include "cryptonote_basic/miner.h"
@@ -99,7 +102,7 @@ namespace cryptonote
     LOG_PRINT_L2("destinations include " << num_stdaddresses << " standard addresses and " << num_subaddresses << " subaddresses");
   }
   //---------------------------------------------------------------
-  bool construct_miner_tx(size_t height, size_t median_weight, uint64_t already_generated_coins, size_t current_block_weight, uint64_t fee, const account_public_address &miner_address, transaction& tx, const blobdata& extra_nonce, size_t max_outs, uint8_t hard_fork_version) {
+  bool construct_miner_tx(size_t height, size_t median_weight, uint64_t already_generated_coins, size_t current_block_weight, uint64_t fee, const account_public_address &miner_address, transaction& tx, const blobdata& extra_nonce, size_t max_outs, uint8_t hard_fork_version, const account_public_address* pedders_recipient, const crypto::hash& previous_block, const wheel_coinbase* wheel) {
     tx.vin.clear();
     tx.vout.clear();
     tx.extra.clear();
@@ -126,7 +129,13 @@ namespace cryptonote
     LOG_PRINT_L1("Creating block template: reward " << block_reward <<
       ", fee " << fee);
 #endif
-    block_reward += fee;
+    CHECK_AND_ASSERT_MES((!pedders_recipient && !wheel) || hard_fork_version >= HF_VERSION_VIEW_TAGS, false,
+        "Split rewards require tagged coinbase outputs");
+    const uint64_t pedders_amount = pedders_recipient ? pedders_reward_amount(block_reward) : 0;
+    const uint64_t wheel_amount = wheel ? block_reward / 5 : 0;
+    CHECK_AND_ASSERT_MES(fee <= std::numeric_limits<uint64_t>::max() - block_reward, false,
+        "Coinbase reward plus transaction fees overflows");
+    block_reward = block_reward - pedders_amount - wheel_amount + fee;
 
     // from hard fork 2, we cut out the low significant digits. This makes the tx smaller, and
     // keeps the paid amount almost the same. The unpaid remainder gets pushed back to the
@@ -188,6 +197,18 @@ namespace cryptonote
     }
 
     CHECK_AND_ASSERT_MES(summary_amounts == block_reward, false, "Failed to construct miner tx, summary_amounts = " << summary_amounts << " not equal block_reward = " << block_reward);
+
+    // The miner RPC locates the pool's reserved nonce immediately after the
+    // primary transaction key. Append the additional payout keys after it.
+    std::vector<coinbase_payout> payouts;
+    if (pedders_amount)
+      payouts.push_back({*pedders_recipient, pedders_amount, coinbase_payout_type::pedders});
+    if (wheel_amount && wheel->recipient)
+      payouts.push_back({*wheel->recipient, wheel_amount, coinbase_payout_type::wheel});
+    if (!payouts.empty() && !add_coinbase_payouts(tx, payouts, height, previous_block, txkey.pub))
+      return false;
+    if (wheel && !wheel->certificate.empty() && !add_extra_nonce_to_tx_extra(tx.extra, wheel->certificate))
+      return false;
 
     if (hard_fork_version >= 4)
       tx.version = 2;

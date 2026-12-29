@@ -39,6 +39,8 @@
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "tx_pool.h"
 #include "blockchain.h"
+#include "wheel_reward.h"
+#include "cryptonote_basic/tx_extra.h"
 #include "blockchain_db/blockchain_db.h"
 #include "cryptonote_basic/cryptonote_boost_serialization.h"
 #include "cryptonote_basic/events.h"
@@ -306,6 +308,26 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
   m_db = db;
 
   m_nettype = test_options != NULL ? FAKECHAIN : nettype;
+  CHECK_AND_ASSERT_MES(load_pedders_reward(m_nettype, m_pedders_reward), false,
+      "Invalid Pedders reward activation parameters for this network");
+  const uint64_t stored_height = m_db->height();
+  block genesis;
+  if (!stored_height || m_nettype == MAINNET || m_nettype == TESTNET)
+  {
+    const auto& config = get_config(m_nettype);
+    CHECK_AND_ASSERT_MES(generate_genesis_block(genesis, config.GENESIS_TX, config.GENESIS_NONCE), false,
+        "Could not generate the selected Bicycle genesis block");
+    const crypto::hash genesis_hash = get_block_hash(genesis);
+    if (m_nettype == MAINNET)
+    {
+      CHECK_AND_ASSERT_MES(check_mainnet_pedders_genesis(genesis.miner_tx, m_pedders_reward.recipient), false,
+          "Mainnet Pedders payout address does not match the genesis commitment");
+      CHECK_AND_ASSERT_MES(epee::string_tools::pod_to_hex(genesis_hash) == ::config::mainnet::GENESIS_HASH, false,
+          "Mainnet genesis block does not match the pinned genesis hash");
+    }
+    CHECK_AND_ASSERT_MES(!stored_height || m_db->get_block_hash_from_height(0) == genesis_hash, false,
+        "Database genesis does not match the selected Bicycle network");
+  }
   m_offline = offline;
   m_fixed_difficulty = fixed_difficulty;
   if (m_hardfork == nullptr)
@@ -341,24 +363,13 @@ bool Blockchain::init(BlockchainDB* db, const network_type nettype, bool offline
 
   m_db->set_hard_fork(m_hardfork);
 
-  // if the blockchain is new, add the genesis block
-  // this feels kinda kludgy to do it this way, but can be looked at later.
-  // TODO: add function to create and store genesis block,
-  //       taking testnet into account
-  if(!m_db->height())
+  if (!stored_height)
   {
     MINFO("Blockchain not loaded, generating genesis block.");
-    block bl;
     block_verification_context bvc = {};
-    generate_genesis_block(bl, get_config(m_nettype).GENESIS_TX, get_config(m_nettype).GENESIS_NONCE);
     db_wtxn_guard wtxn_guard(m_db);
-    add_new_block(bl, bvc);
-    CHECK_AND_ASSERT_MES(!bvc.m_verifivation_failed, false, "Failed to add genesis block to blockchain");
-  }
-  // TODO: if blockchain load successful, verify blockchain against both
-  //       hard-coded and runtime-loaded (and enforced) checkpoints.
-  else
-  {
+    CHECK_AND_ASSERT_MES(add_new_block(genesis, bvc) && !bvc.m_verifivation_failed,
+        false, "Failed to add genesis block to blockchain");
   }
 
   if (m_nettype != FAKECHAIN)
@@ -1364,6 +1375,28 @@ bool Blockchain::validate_miner_transaction(const block& b, size_t cumulative_bl
     MERROR_VER("block weight " << cumulative_block_weight << " is bigger than allowed for this blockchain");
     return false;
   }
+  const uint64_t height = get_block_height(b);
+  const account_public_address* pedders_recipient = m_pedders_reward.recipient_at(height);
+  const uint64_t pedders_amount = pedders_recipient ? pedders_reward_amount(base_reward) : 0;
+  std::vector<coinbase_payout> payouts;
+  if (pedders_amount)
+    payouts.push_back({*pedders_recipient, pedders_amount, coinbase_payout_type::pedders});
+  if (wheel_rewards_active(m_nettype, height))
+  {
+    wheel_coinbase wheel;
+    CHECK_AND_ASSERT_MES(read_wheel_certificate(b.miner_tx, m_nettype, height, b.timestamp, m_db->get_block_hash_from_height(0), b.prev_id, wheel),
+        false, "Invalid Wheel certificate at height " << height);
+    const uint64_t wheel_amount = base_reward / 5;
+    if (wheel.recipient && wheel_amount)
+      payouts.push_back({*wheel.recipient, wheel_amount, coinbase_payout_type::wheel});
+    if (!wheel.recipient)
+      base_reward -= wheel_amount;
+  }
+  CHECK_AND_ASSERT_MES(payouts.empty() || (version >= HF_VERSION_VIEW_TAGS &&
+      check_coinbase_payouts(b.miner_tx, payouts, height, b.prev_id)), false,
+      "Missing or incorrect coinbase payout at height " << height);
+  CHECK_AND_ASSERT_MES(fee <= std::numeric_limits<uint64_t>::max() - base_reward, false,
+      "Coinbase reward plus transaction fees overflows");
   if(base_reward + fee < money_in_use)
   {
     MERROR_VER("coinbase transaction spend too much money (" << print_money(money_in_use) << "). Block reward is " << print_money(base_reward + fee) << "(" << print_money(base_reward) << "+" << print_money(fee) << "), cumulative_block_weight " << cumulative_block_weight);
@@ -1498,17 +1531,22 @@ bool Blockchain::create_block_template(block& b, const crypto::hash *from_block,
     if (!memcmp(&miner_address, &m_btc_address, sizeof(cryptonote::account_public_address)) && m_btc_nonce == ex_nonce
       && m_btc_pool_cookie == m_tx_pool.cookie() && m_btc.prev_id == get_tail_id()
       && m_btc_include_sensitive == include_sensitive) {
-      MDEBUG("Using cached template");
       const uint64_t now = time(NULL);
-      if (m_btc.timestamp < now) // ensures it can't get below the median of the last few blocks
-        m_btc.timestamp = now;
-      b = m_btc;
-      diffic = m_btc_difficulty;
-      height = m_btc_height;
-      expected_reward = m_btc_expected_reward;
-      seed_height = m_btc_seed_height;
-      seed_hash = m_btc_seed_hash;
-      return true;
+      const uint64_t timestamp = std::max(m_btc.timestamp, now);
+      wheel_coinbase wheel;
+      if (!wheel_rewards_active(m_nettype, m_btc_height) || read_wheel_certificate(m_btc.miner_tx, m_nettype,
+          m_btc_height, timestamp, m_db->get_block_hash_from_height(0), m_btc.prev_id, wheel))
+      {
+        MDEBUG("Using cached template");
+        m_btc.timestamp = timestamp;
+        b = m_btc;
+        diffic = m_btc_difficulty;
+        height = m_btc_height;
+        expected_reward = m_btc_expected_reward;
+        seed_height = m_btc_seed_height;
+        seed_hash = m_btc_seed_hash;
+        return true;
+      }
     }
     MDEBUG("Not using cached template: address " << (!memcmp(&miner_address, &m_btc_address, sizeof(cryptonote::account_public_address))) << ", nonce " << (m_btc_nonce == ex_nonce) << ", cookie " << (m_btc_pool_cookie == m_tx_pool.cookie()) << ", from_block " << (!!from_block));
     invalidate_block_template_cache();
@@ -1622,7 +1660,9 @@ bool Blockchain::create_block_template(block& b, const crypto::hash *from_block,
 
   size_t txs_weight;
   uint64_t fee;
-  if (!m_tx_pool.fill_block_template(b, median_weight, already_generated_coins, txs_weight, fee, expected_reward, b.major_version, include_sensitive))
+  const bool pay_wheel = wheel_rewards_active(m_nettype, height);
+  const size_t certificate_reserve = pay_wheel ? TX_EXTRA_NONCE_MAX_COUNT + 96 : 0;
+  if (!m_tx_pool.fill_block_template(b, median_weight, already_generated_coins, txs_weight, fee, expected_reward, b.major_version, include_sensitive, certificate_reserve))
   {
     return false;
   }
@@ -1687,7 +1727,16 @@ bool Blockchain::create_block_template(block& b, const crypto::hash *from_block,
   //make blocks coin-base tx looks close to real coinbase tx to get truthful blob weight
   uint8_t hf_version = b.major_version;
   size_t max_outs = hf_version >= 4 ? 1 : 11;
-  bool r = construct_miner_tx(height, median_weight, already_generated_coins, txs_weight, fee, miner_address, b.miner_tx, ex_nonce, max_outs, hf_version);
+  const account_public_address* pedders_recipient = m_pedders_reward.recipient_at(height);
+  wheel_coinbase wheel;
+  if (pay_wheel && !m_wheel_certificate.empty())
+  {
+    account_public_address recipient{};
+    if (check_wheel_certificate(m_wheel_certificate, m_nettype, height, b.timestamp, m_db->get_block_hash_from_height(0), b.prev_id, recipient))
+      wheel = {m_wheel_certificate, recipient};
+  }
+  const auto* wheel_payout = pay_wheel ? &wheel : nullptr;
+  bool r = construct_miner_tx(height, median_weight, already_generated_coins, txs_weight, fee, miner_address, b.miner_tx, ex_nonce, max_outs, hf_version, pedders_recipient, b.prev_id, wheel_payout);
   CHECK_AND_ASSERT_MES(r, false, "Failed to construct miner tx, first chance");
   size_t cumulative_weight = txs_weight + get_transaction_weight(b.miner_tx);
 #if defined(DEBUG_CREATE_BLOCK_TEMPLATE)
@@ -1696,7 +1745,7 @@ bool Blockchain::create_block_template(block& b, const crypto::hash *from_block,
 #endif
   for (size_t try_count = 0; try_count != 10; ++try_count)
   {
-    r = construct_miner_tx(height, median_weight, already_generated_coins, cumulative_weight, fee, miner_address, b.miner_tx, ex_nonce, max_outs, hf_version);
+    r = construct_miner_tx(height, median_weight, already_generated_coins, cumulative_weight, fee, miner_address, b.miner_tx, ex_nonce, max_outs, hf_version, pedders_recipient, b.prev_id, wheel_payout);
 
     CHECK_AND_ASSERT_MES(r, false, "Failed to construct miner tx, second chance");
     size_t coinbase_weight = get_transaction_weight(b.miner_tx);
@@ -1740,6 +1789,8 @@ bool Blockchain::create_block_template(block& b, const crypto::hash *from_block,
         ", cumulative weight " << cumulative_weight << " is now good");
 #endif
 
+    if (pedders_recipient || wheel_payout)
+      expected_reward = b.miner_tx.vout.empty() ? 0 : b.miner_tx.vout.front().amount;
     if (!from_block)
       cache_block_template(b, miner_address, ex_nonce, diffic, height, expected_reward, seed_height, seed_hash, pool_cookie, include_sensitive);
     return true;
@@ -1751,6 +1802,16 @@ bool Blockchain::create_block_template(block& b, const crypto::hash *from_block,
 bool Blockchain::create_block_template(block& b, const account_public_address& miner_address, difficulty_type& diffic, uint64_t& height, uint64_t& expected_reward, const blobdata& ex_nonce, uint64_t &seed_height, crypto::hash &seed_hash, bool include_sensitive)
 {
   return create_block_template(b, NULL, miner_address, diffic, height, expected_reward, ex_nonce, seed_height, seed_hash, include_sensitive);
+}
+
+void Blockchain::set_wheel_certificate(std::string certificate)
+{
+  CRITICAL_REGION_LOCAL(m_blockchain_lock);
+  if (wheel_rewards_active(m_nettype, m_db->height()) && certificate != m_wheel_certificate)
+  {
+    m_wheel_certificate = std::move(certificate);
+    invalidate_block_template_cache();
+  }
 }
 //------------------------------------------------------------------
 bool Blockchain::get_miner_data(uint8_t& major_version, uint64_t& height, crypto::hash& prev_id, crypto::hash& seed_hash, difficulty_type& difficulty, uint64_t& median_weight, uint64_t& already_generated_coins, std::vector<tx_block_template_backlog_entry>& tx_backlog)

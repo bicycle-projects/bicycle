@@ -278,6 +278,7 @@ private:
 
     static const char* tr(const char* str);
 
+    static cryptonote::network_type get_network_type_from_args(const boost::program_options::variables_map& vm);
     static bool has_testnet_option(const boost::program_options::variables_map& vm);
     static bool has_stagenet_option(const boost::program_options::variables_map& vm);
     static bool has_password_option(const boost::program_options::variables_map& vm);

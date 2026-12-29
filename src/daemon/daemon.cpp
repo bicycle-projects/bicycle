@@ -47,6 +47,7 @@
 #include "daemon/rpc.h"
 #include "daemon/command_server.h"
 #include "daemon/command_line_args.h"
+#include "daemon/wheel.h"
 #include "net/net_ssl.h"
 #include "version.h"
 
@@ -108,6 +109,7 @@ public:
   t_p2p p2p;
   std::vector<std::unique_ptr<t_rpc>> rpcs;
   std::unique_ptr<zmq_internals> zmq;
+  wheel_client wheel;
 
   t_internals(
       boost::program_options::variables_map const & vm
@@ -116,6 +118,7 @@ public:
     , protocol{vm, core, command_line::get_arg(vm, cryptonote::arg_offline)}
     , p2p{vm, protocol}
     , zmq{nullptr}
+    , wheel{vm, core.get()}
   {
     // Handle circular dependencies
     protocol.set_p2p_endpoint(p2p.get());
@@ -193,6 +196,7 @@ void t_daemon::init_options(boost::program_options::options_description & option
   t_core::init_options(option_spec);
   t_p2p::init_options(option_spec);
   t_rpc::init_options(option_spec);
+  wheel_client::init_options(option_spec);
 }
 
 t_daemon::t_daemon(
@@ -257,6 +261,9 @@ bool t_daemon::run(bool interactive)
     for(auto& rpc: mp_internals->rpcs)
       rpc->run();
 
+    mp_internals->wheel.start();
+    auto stop_wheel = epee::misc_utils::create_scope_leave_handler([&] { mp_internals->wheel.stop(); });
+
     std::unique_ptr<daemonize::t_command_server> rpc_commands;
     if (interactive && mp_internals->rpcs.size())
     {
@@ -277,6 +284,7 @@ bool t_daemon::run(bool interactive)
     }
     
     mp_internals->p2p.run(); // blocks until p2p goes down
+    mp_internals->wheel.stop();
 
     if (rpc_commands)
       rpc_commands->stop_handling();
