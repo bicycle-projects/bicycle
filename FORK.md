@@ -1,6 +1,6 @@
 # Bicycle fork workspace
 
-The local `fork-development` branch starts from Monero `v0.18.5.5` at commit
+The `bicycle-development` branch starts from Monero `v0.18.5.5` at commit
 `618450bc6b3c9fc87f82156c9b6153f6af00b814`. The official repository is available
 as `upstream`, and the checkout includes its pinned submodules. The upstream
 license and build instructions are in [LICENSE](LICENSE) and [README.md](README.md).
@@ -48,7 +48,7 @@ cmake --build build/fork-source --target daemon wallet_rpc_server simplewallet -
 | `bicycle_verify_receipt` | Authenticated wallet JSON-RPC | Pass the receipt JSON fields. The result contains `good`, the received amount in atomic units, and the daemon's current `anchor`. |
 | `bicycle_prepare_payment` | Authenticated watch-only wallet JSON-RPC | Pass `network`, `payment`, `address`, and `amount` from the approved instruction, a decimal `max_fee`, and optionally `account_index`. The wallet returns the amount and fee in atomic units and an `unsigned_txset`. |
 
-Canonical inclusion is observed against a pinned development chain. Check confirmation depth against your policy and use the receiving wallet to assess spendability. Coinbase, conflicts observed in the pool, and transactions with an explicit unlock time are outside the settlement receipt eligibility rules. A receipt can be rechecked against updated chain state.
+The native settlement RPCs support Bicycle mainnet, testnet, and regtest. Open the wallet on the same network as the daemon and pass that network’s genesis hash. Mainnet and testnet observations require a synchronized daemon. Check confirmation depth against your policy and use the receiving wallet to assess spendability. Receipts cover regular transactions with no deferred unlock. The daemon checks the chain again when verifying an existing receipt.
 
 ### Offline treasury workflow
 
@@ -97,3 +97,26 @@ bicycled --testnet --wheel-address YOUR_TESTNET_ADDRESS --wheel-coordinator http
 Mainnet and testnet miners can set `--wheel-coordinator` without a payout address to fetch certificates for block templates.
 
 For a mainnet daemon, use a fresh data directory and a reachable Bicycle bootstrap peer supplied with `--add-peer` or `--seed-node`. Verify the genesis hash above before opening wallets or enabling mining. Public network peers and coordinator URLs are part of the deployment configuration.
+
+## Prepare a mainnet source release
+
+Build from a clean Bicycle revision with pinned submodules. For an x86-64 Linux build set `ARCH=x86-64` so the build targets the platform independently of the build machine’s CPU model.
+
+```sh
+git submodule update --init --recursive
+cmake -S . -B build/bicycle-mainnet-candidate -DCMAKE_BUILD_TYPE=Release \
+  -DARCH=x86-64 -DBUILD_TESTS=OFF -DUSE_DEVICE_TREZOR=OFF -DUSE_LTO=OFF
+cmake --build build/bicycle-mainnet-candidate --parallel 2 --target daemon wallet_rpc_server simplewallet
+BICYCLE_NATIVE_BIN="$PWD/build/bicycle-mainnet-candidate/bin" \
+  python3 contrib/bicycle-accounting/test/native.py --network all
+```
+
+The local check uses temporary directories and loopback RPC. It checks the genesis pins, native wallet settlement RPCs, and the first block template on isolated mainnet and testnet nodes. It also mines a development payment and confirms that it can be posted in Bicycle Accounting. The daemon and wallets report their Bicycle source revision in `--version`. Native daemon updates are distributed through signed Bicycle releases.
+
+From the clean release revision, export a source bundle with the pinned dependencies included. The archive records the Git revision and each submodule revision in `SOURCE-REVISIONS`. Its CMake build can run from the extracted tree.
+
+```sh
+bash utils/package-bicycle-source.sh build/bicycle-source.tar.gz
+```
+
+The production daemon templates are [bicycled-mainnet.conf](utils/conf/bicycled-mainnet.conf) and [bicycled-mainnet.service](utils/systemd/bicycled-mainnet.service). The example uses P2P port `45432`, loopback RPC port `45433`, and a dedicated data directory. Configure the actual peers and Wheel HTTPS origin before enabling the service. Followers can set `restricted-rpc=1`. Start the producer and followers at normal difficulty and compare the genesis and tip through `get_block_header_by_height` and `get_last_block_header` before opening the pool. Reserve the existing `utils/conf/bicycled.conf` and `utils/systemd/bicycled.service` for the development chain.

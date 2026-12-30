@@ -2804,15 +2804,20 @@ namespace tools
     bool bicycle_anchor(wallet2& wallet, const std::string& network, const std::string& txid,
         cryptonote::COMMAND_RPC_BICYCLE_TX_STATUS::response& res, epee::json_rpc::error& er)
     {
+      if (network != string_tools::pod_to_hex(wallet.genesis_hash()))
+      {
+        er.code = WALLET_RPC_ERROR_CODE_WRONG_URI;
+        er.message = "The requested Bicycle genesis does not match the wallet's chain";
+        return false;
+      }
       cryptonote::COMMAND_RPC_BICYCLE_TX_STATUS::request request{};
       request.network = network;
       request.txid = txid;
-      if (wallet.nettype() != cryptonote::MAINNET || network.size() != 64 ||
-          !wallet.invoke_http_json_rpc("/json_rpc", "bicycle_tx_status", request, res, std::chrono::seconds(5)) ||
+      if (!wallet.invoke_http_json_rpc("/json_rpc", "bicycle_tx_status", request, res, std::chrono::seconds(5)) ||
           res.version != 1 || res.network != network)
       {
         er.code = WALLET_RPC_ERROR_CODE_NO_DAEMON_CONNECTION;
-        er.message = "Unable to verify the Bicycle development chain";
+        er.message = "Unable to verify the Bicycle chain against the connected daemon";
         return false;
       }
       return true;
@@ -4849,6 +4854,7 @@ namespace tools
       { cryptonote::MAINNET, "mainnet" },
       { cryptonote::TESTNET, "testnet" },
       { cryptonote::STAGENET, "stagenet" },
+      { cryptonote::FAKECHAIN, "fakechain" },
     };
     if (!req.any_net_type && !m_wallet) return not_open(er);
     for (const auto &net_type: net_types)

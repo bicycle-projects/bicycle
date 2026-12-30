@@ -28,7 +28,6 @@
 // 
 // Parts of this file are originally copyright (c) 2012-2013 The Cryptonote developers
 
-#include <boost/preprocessor/stringize.hpp>
 #include <boost/uuid/nil_generator.hpp>
 #include <boost/filesystem.hpp>
 #include "include_base_utils.h"
@@ -37,8 +36,6 @@ using namespace epee;
 
 #include "core_rpc_server.h"
 #include "common/command_line.h"
-#include "common/updates.h"
-#include "common/download.h"
 #include "common/util.h"
 #include "common/perf_timer.h"
 #include "int-util.h"
@@ -565,7 +562,7 @@ namespace cryptonote
     res.database_size = m_core.get_blockchain_storage().get_db().get_database_size();
     if (restricted)
       res.database_size = round_up(res.database_size, 5ull* 1024 * 1024 * 1024);
-    res.update_available = restricted ? false : m_core.is_update_available();
+    res.update_available = false;
     res.version = restricted ? "" : MONERO_VERSION_FULL;
     res.synchronized = check_core_ready();
     res.busy_syncing = m_p2p.get_payload_object().is_busy_syncing();
@@ -1214,19 +1211,19 @@ namespace cryptonote
   bool core_rpc_server::on_bicycle_tx_status(const COMMAND_RPC_BICYCLE_TX_STATUS::request& req, COMMAND_RPC_BICYCLE_TX_STATUS::response& res, epee::json_rpc::error& er, const connection_context *ctx)
   {
     RPC_TRACKER(bicycle_tx_status);
-    if (m_core.get_nettype() != FAKECHAIN)
-    {
-      er.code = CORE_RPC_ERROR_CODE_REGTEST_REQUIRED;
-      er.message = "Bicycle settlement requires the development chain";
-      return false;
-    }
-
     crypto::hash txid{};
     if ((!req.txid.empty() && (req.txid.size() != 64 || !string_tools::hex_to_pod(req.txid, txid))) ||
         req.network.size() != 64)
     {
       er.code = CORE_RPC_ERROR_CODE_WRONG_PARAM;
       er.message = "Expected a Bicycle genesis hash and optional transaction ID";
+      return false;
+    }
+
+    if (m_core.get_nettype() != FAKECHAIN && !check_core_ready())
+    {
+      er.code = CORE_RPC_ERROR_CODE_CORE_BUSY;
+      er.message = "The Bicycle daemon is still synchronizing";
       return false;
     }
 
@@ -3226,106 +3223,12 @@ namespace cryptonote
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
-  bool core_rpc_server::on_update(const COMMAND_RPC_UPDATE::request& req, COMMAND_RPC_UPDATE::response& res, const connection_context *ctx)
+  bool core_rpc_server::on_update(const COMMAND_RPC_UPDATE::request&, COMMAND_RPC_UPDATE::response& res, const connection_context*)
   {
     RPC_TRACKER(update);
 
     res.update = false;
-    if (m_core.offline())
-    {
-      res.status = "Daemon is running offline";
-      return true;
-    }
-
-    static const char software[] = "monero";
-#ifdef BUILD_TAG
-    static const char buildtag[] = BOOST_PP_STRINGIZE(BUILD_TAG);
-    static const char subdir[] = "cli";
-#else
-    static const char buildtag[] = "source";
-    static const char subdir[] = "source";
-#endif
-
-    if (req.command != "check" && req.command != "download" && req.command != "update")
-    {
-      res.status = std::string("unknown command: '") + req.command + "'";
-      return true;
-    }
-
-    std::string version, hash;
-    if (!tools::check_updates(software, buildtag, version, hash))
-    {
-      res.status = "Error checking for updates";
-      return true;
-    }
-    if (tools::vercmp(version.c_str(), MONERO_VERSION) <= 0)
-    {
-      res.update = false;
-      res.status = CORE_RPC_STATUS_OK;
-      return true;
-    }
-    res.update = true;
-    res.version = version;
-    res.user_uri = tools::get_update_url(software, subdir, buildtag, version, true);
-    res.auto_uri = tools::get_update_url(software, subdir, buildtag, version, false);
-    res.hash = hash;
-    if (req.command == "check")
-    {
-      res.status = CORE_RPC_STATUS_OK;
-      return true;
-    }
-
-    boost::filesystem::path path;
-    if (req.path.empty())
-    {
-      std::string filename;
-      const char *slash = strrchr(res.auto_uri.c_str(), '/');
-      if (slash)
-        filename = slash + 1;
-      else
-        filename = std::string(software) + "-update-" + version;
-      path = epee::string_tools::get_current_module_folder();
-      path /= filename;
-    }
-    else
-    {
-      path = req.path;
-    }
-
-    crypto::hash file_hash;
-    if (!tools::sha256sum(path.string(), file_hash) || (hash != epee::string_tools::pod_to_hex(file_hash)))
-    {
-      MDEBUG("We don't have that file already, downloading");
-      if (!tools::download(path.string(), res.auto_uri))
-      {
-        MERROR("Failed to download " << res.auto_uri);
-        return true;
-      }
-      if (!tools::sha256sum(path.string(), file_hash))
-      {
-        MERROR("Failed to hash " << path);
-        return true;
-      }
-      if (hash != epee::string_tools::pod_to_hex(file_hash))
-      {
-        MERROR("Download from " << res.auto_uri << " does not match the expected hash");
-        return true;
-      }
-      MINFO("New version downloaded to " << path);
-    }
-    else
-    {
-      MDEBUG("We already have " << path << " with expected hash");
-    }
-    res.path = path.string();
-
-    if (req.command == "download")
-    {
-      res.status = CORE_RPC_STATUS_OK;
-      return true;
-    }
-
-    res.status = "'update' not implemented yet";
+    res.status = "Use the signed Bicycle release packages to update this daemon";
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------

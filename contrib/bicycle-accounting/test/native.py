@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise the accounting API with native wallets on an isolated Bicycle regtest."""
+"""Verify native Bicycle settlement on isolated nodes and post a regtest payment."""
 
+import argparse
 from contextlib import ExitStack, contextmanager
 import json
 import os
@@ -17,7 +18,11 @@ from uuid import uuid4
 
 APP = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get('BICYCLE_NATIVE_BIN', APP.parents[1] / 'build/fork-source/bin')).resolve()
-GENESIS = '0d750233eac29b1a44f33c402affabb92f3a84757b6d36537f477d24a8e4e454'
+NETWORKS = {
+    'mainnet': ('9f14730a39d911edf3870ddbe8d666bb7e54f64f3c68249efe87cf27facf78ba', []),
+    'testnet': ('3058cc734b46130971964fd85ecc9992895bbab65a4f1f06a0f3ee296aa67fbe', ['--testnet']),
+    'fakechain': ('0d750233eac29b1a44f33c402affabb92f3a84757b6d36537f477d24a8e4e454', ['--regtest']),
+}
 AMOUNT = 2_500_000_000_001
 HTTP = build_opener(ProxyHandler({}))
 
@@ -78,8 +83,10 @@ def expect(status, callback):
     raise RuntimeError(f'Expected HTTP {status}.')
 
 
-def main():
+def check_network(network):
     os.umask(0o077)
+    genesis, network_args = NETWORKS[network]
+    development = network == 'fakechain'
     p2p, daemon_port, wallet_port, verifier_port, api_port = unused_ports(5)
     daemon_url = f'http://127.0.0.1:{daemon_port}/json_rpc'
     api_url = f'http://127.0.0.1:{api_port}/api/v1'
@@ -88,21 +95,27 @@ def main():
 
     with TemporaryDirectory(prefix='bicycle-native-accounting-') as temporary, ExitStack() as stack:
         root = Path(temporary)
-        node = stack.enter_context(run([str(BIN / 'bicycled'), '--config-file', '/dev/null', '--regtest', '--keep-fakechain',
-            '--fixed-difficulty', '1', '--offline', '--disable-dns-checkpoints', '--no-zmq', '--no-igd',
-            '--non-interactive', '--check-updates', 'disabled',
+        mining_args = ['--keep-fakechain', '--fixed-difficulty', '1'] if development else []
+        node = stack.enter_context(run([str(BIN / 'bicycled'), *network_args, *mining_args, '--config-file', '/dev/null',
+            '--offline', '--disable-dns-checkpoints', '--no-zmq', '--no-igd', '--non-interactive',
             '--p2p-bind-ip', '127.0.0.1', '--p2p-bind-port', str(p2p), '--rpc-bind-ip', '127.0.0.1', '--rpc-bind-port',
             str(daemon_port), '--rpc-ssl', 'disabled', '--data-dir', str(root / 'chain')], root, 'daemon'))
 
         def daemon(method, params=None):
             result = http(daemon_url, payload(method, params)).get('result')
-            if not result or result.get('status') != 'OK':
+            if result is None or result.get('status', 'OK') != 'OK':
                 raise RuntimeError(f'Bicycle daemon rejected {method}.')
             return result
 
         info = ready(lambda: daemon('get_info'), node)
-        assert info['nettype'] == 'fakechain'
-        assert daemon('get_block_header_by_height', {'height': 0})['block_header']['hash'] == GENESIS
+        assert info['nettype'] == network and info['offline'] and not info['update_available']
+        assert daemon('get_block_header_by_height', {'height': 0})['block_header']['hash'] == genesis
+        anchor = daemon('bicycle_tx_status', {'network': genesis})
+        assert anchor['state'] == 'ready' and anchor['tip_hash'] == genesis
+        foreign = NETWORKS['testnet' if network == 'mainnet' else 'mainnet'][0]
+        assert 'error' in http(daemon_url, payload('bicycle_tx_status', {'network': foreign}))
+        updated = http(f'http://127.0.0.1:{daemon_port}/update', {'command': 'check', 'path': ''})
+        assert updated['update'] is False and 'signed Bicycle release' in updated['status']
 
         def wallet_service(port, name):
             directory = root / name
@@ -114,7 +127,7 @@ def main():
                               f'wallet-dir={directory}\nshared-ringdb-dir={directory / "ringdb"}\n')
             curl = directory / 'curl.conf'
             curl.write_text(f'digest\nuser = "{login}"\n')
-            process = stack.enter_context(run([str(BIN / 'monero-wallet-rpc'), '--regtest', '--config-file', str(config)], directory, name))
+            process = stack.enter_context(run([str(BIN / 'monero-wallet-rpc'), *network_args, '--config-file', str(config)], directory, name))
 
             def wallet(method, params=None):
                 invocation = subprocess.run(['curl', '-q', '--config', str(curl), '--noproxy', '*', '--fail', '--silent',
@@ -134,11 +147,29 @@ def main():
         verifier, curl = wallet_service(verifier_port, 'test-verifier')
         wallet('create_wallet', {'filename': 'treasury', 'password': password, 'language': 'English'})
         recipient = wallet('get_address', {'account_index': 0})['address']
+        assert wallet('validate_address', {'address': recipient})['nettype'] == network
+        unknown = {'network': genesis, 'txid': 'd' * 64, 'address': recipient,
+            'message': f'bicycle-invoice-v1-{uuid4()}', 'signature': 'X' * 100}
+        checked = wallet('bicycle_verify_receipt', unknown)
+        assert not checked['good'] and checked['anchor']['state'] == 'missing'
+        try:
+            wallet('bicycle_verify_receipt', {**unknown, 'network': foreign})
+        except RuntimeError as error:
+            assert "does not match the wallet's chain" in str(error)
+        else:
+            raise AssertionError('The Bicycle wallet accepted a foreign genesis.')
+
+        if not development:
+            template = daemon('get_block_template', {'wallet_address': recipient, 'reserve_size': 8})
+            assert template['height'] == 1 and template['prev_hash'] == genesis and template['expected_reward'] > 0
+            print(f'{network}: genesis, native wallet settlement, and a height-one mining template passed.')
+            return
+
         verifier('generate_from_keys', {'filename': 'verifier', 'address': recipient, 'password': password,
             'viewkey': wallet('query_key', {'key_type': 'view_key'})['key'], 'restore_height': 0})
         secret = root / 'provision'
         secret.write_text(provision)
-        env = {**os.environ, 'BICYCLE_ACCOUNTING_MODE': 'local', 'BICYCLE_ACCOUNTING_NETWORK': 'fakechain',
+        env = {**os.environ, 'BICYCLE_ACCOUNTING_MODE': 'local', 'BICYCLE_ACCOUNTING_NETWORK': network,
             'BICYCLE_ACCOUNTING_PORT': str(api_port), 'BICYCLE_ACCOUNTING_DATA': str(root / 'books'),
             'BICYCLE_ACCOUNTING_PROVISION_KEY_FILE': str(secret), 'BICYCLE_ACCOUNTING_DAEMON_RPC': daemon_url,
             'BICYCLE_ACCOUNTING_WALLET_RPC': f'http://127.0.0.1:{verifier_port}/json_rpc', 'BICYCLE_ACCOUNTING_WALLET_CURL_FILE': str(curl)}
@@ -164,11 +195,11 @@ def main():
         wallet('refresh', {'start_height': 0})
         txid = wallet('transfer', {'destinations': [{'address': recipient, 'amount': AMOUNT}], 'account_index': 0})['tx_hash']
         message = f'bicycle-invoice-v1-{uuid4()}'
-        proof = wallet('get_tx_proof', {'txid': txid, 'address': recipient, 'message': message})
-        receipt = {'kind': 'bicycle-payment-receipt', 'version': 1, 'network': GENESIS,
-                   'txid': txid, 'address': recipient, 'message': message, 'signature': proof['signature']}
+        receipt = wallet('bicycle_make_receipt', {'network': genesis, 'txid': txid, 'address': recipient, 'message': message})
         expect(409, lambda: api(book + '/settlements', receipt))
         daemon('generateblocks', {'wallet_address': sender, 'amount_of_blocks': 2})
+        verified = verifier('bicycle_verify_receipt', receipt)
+        assert verified['good'] and verified['received'] == AMOUNT and verified['anchor']['confirmations'] >= 2
         expect(422, lambda: api(book + '/settlements', {**receipt, 'message': f'bicycle-invoice-v1-{uuid4()}'}))
         result = api(book + '/settlements', receipt)
         assert result['amount'] == str(AMOUNT) and result['state'] == 'confirmed' and result['confirmations'] >= 2
@@ -185,4 +216,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--network', choices=[*NETWORKS, 'all'], default='fakechain')
+    selected = parser.parse_args().network
+    for profile in NETWORKS if selected == 'all' else [selected]:
+        check_network(profile)

@@ -57,7 +57,7 @@ function (get_version_tag_from_git GIT)
         # Check if we're building that tagged commit or a different one
         if(TAG)
             message(STATUS "You are building a tagged release")
-            set(VERSIONTAG "release")
+            set(VERSIONTAG "${COMMIT}")
             set(VERSION_IS_RELEASE "true")
         else()
             message(STATUS "You are ahead of or behind a tagged release")

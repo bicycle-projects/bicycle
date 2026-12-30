@@ -354,7 +354,7 @@ else()
   message(STATUS "Building without build tag")
 endif()
 
-if(NOT MANUAL_SUBMODULES)
+if(NOT MANUAL_SUBMODULES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
   find_package(Git)
   if(GIT_FOUND)
     function (check_submodule relative_path)

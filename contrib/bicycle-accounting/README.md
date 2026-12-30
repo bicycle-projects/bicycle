@@ -103,4 +103,4 @@ node --test test/accounting.test.mjs
 python3 test/native.py
 ```
 
-The native test uses `build/fork-source/bin` from this fork by default. Set `BICYCLE_NATIVE_BIN` to change it. It starts an isolated, fixed-difficulty local regtest, uses disposable wallets, mines test funds, and posts a real confirmed payment in a temporary ledger.
+The native test uses `build/fork-source/bin` from this fork by default. Set `BICYCLE_NATIVE_BIN` to change it. It starts an isolated, fixed-difficulty local regtest, uses disposable wallets, mines test funds, and posts a confirmed payment in a temporary ledger. Use `python3 test/native.py --network all` to also verify isolated mainnet and testnet genesis, wallet, and block-template behavior.

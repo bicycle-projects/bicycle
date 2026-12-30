@@ -1158,6 +1158,7 @@ private:
     RefreshType get_refresh_type() const { return m_refresh_type; }
 
     cryptonote::network_type nettype() const { return m_nettype; }
+    const crypto::hash& genesis_hash() const { return m_blockchain.genesis(); }
     bool watch_only() const { return m_watch_only; }
     bool multisig(bool *ready = NULL, uint32_t *threshold = NULL, uint32_t *total = NULL) const;
     bool is_background_wallet() const { return m_is_background_wallet; }
