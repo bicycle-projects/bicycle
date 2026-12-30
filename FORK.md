@@ -98,6 +98,12 @@ Mainnet and testnet miners can set `--wheel-coordinator` without a payout addres
 
 For a mainnet daemon, use a fresh data directory and a reachable Bicycle bootstrap peer supplied with `--add-peer` or `--seed-node`. Verify the genesis hash above before opening wallets or enabling mining. Public network peers and coordinator URLs are part of the deployment configuration.
 
+## Mainnet checkpoints
+
+The daemon enforces the Bicycle genesis checkpoint at height 0. The embedded [`checkpoints.dat`](src/blocks/checkpoints.dat) uses a four-byte little-endian count followed by fast-sync records covering complete groups of 512 mainnet blocks. Bicycle currently ships a zero-group file, so the node validates blocks through full sync.
+
+For a future release with complete groups, use `monero-blockchain-export --blocksdat` against an independently verified Bicycle mainnet database. Choose a canonical export height and update `expected_block_hashes_hash` in [`blockchain.cpp`](src/cryptonote_core/blockchain.cpp) to the SHA-256 of the exported file. Keep the genesis pin in the hard-coded checkpoint list.
+
 ## Prepare a mainnet source release
 
 Build from a clean Bicycle revision with pinned submodules. For an x86-64 Linux build set `ARCH=x86-64` so the build targets the platform independently of the build machine’s CPU model.

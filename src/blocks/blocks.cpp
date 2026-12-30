@@ -2,6 +2,8 @@
 
 #include <unordered_map>
 
+extern const unsigned char checkpoints[];
+extern const size_t checkpoints_len;
 extern const unsigned char stagenet_blocks[];
 extern const size_t stagenet_blocks_len;
 
@@ -9,6 +11,7 @@ namespace blocks
 {
 
   const std::unordered_map<cryptonote::network_type, const epee::span<const unsigned char>, std::hash<size_t>> CheckpointsByNetwork = {
+    {cryptonote::network_type::MAINNET, {checkpoints, checkpoints_len}},
     {cryptonote::network_type::STAGENET, {stagenet_blocks, stagenet_blocks_len}},
   };
 
