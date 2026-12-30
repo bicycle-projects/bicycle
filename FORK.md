@@ -3,7 +3,7 @@
 The `bicycle-development` branch starts from Monero `v0.18.5.5` at commit
 `618450bc6b3c9fc87f82156c9b6153f6af00b814`. The official repository is available
 as `upstream`, and the checkout includes its pinned submodules. The upstream
-license and build instructions are in [LICENSE](LICENSE) and [README.md](README.md).
+license and build instructions are in [LICENSE](LICENSE) and [README.monero.md](README.monero.md). Start with the [Bicycle README](README.md) for Bicycle-specific setup.
 
 ## Run the local development chain
 
