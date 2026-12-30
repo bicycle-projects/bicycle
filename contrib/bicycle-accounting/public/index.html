@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Bicycle Accounting</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top"><a class="brand" href="/">Bicycle <span>Accounting</span></a><a href="/openapi.yaml" download>API specification</a></header>
+  <main>
+    <p id="notice" role="status" aria-live="polite" hidden></p>
+    <section id="welcome" class="welcome" hidden>
+      <div class="intro"><h1>Your institution’s books</h1><p>Manage accounts, review journal entries, and verify Bicycle payments.</p></div>
+      <div class="panel">
+        <h2>Sign in</h2>
+        <form id="login"><label>Access credential<input name="token" type="password" required autocomplete="current-password"></label><button>Sign in</button></form>
+        <details><summary>Provision a new institution</summary>
+          <form id="enroll">
+            <label>Provisioning credential<input name="provision" type="password" required autocomplete="off"></label>
+            <label>Institution name<input name="name" maxlength="100" required></label>
+            <label>Owner name<input name="owner" maxlength="80" required></label>
+            <label>Reporting currency<select name="currency" id="enroll-currency"></select></label>
+            <label>Required Bicycle confirmations<input name="confirmations" type="number" min="1" max="120" value="10" required></label>
+            <button>Create institution</button>
+          </form>
+        </details>
+      </div>
+    </section>
+    <section id="workspace" hidden>
+      <div class="heading"><div><h1 id="institution"></h1><p id="context"></p></div><button id="logout" class="secondary">Sign out</button></div>
+      <nav id="tabs" aria-label="Accounting sections"></nav>
+      <section id="view" aria-label="Accounting section"></section>
+    </section>
+  </main>
+  <dialog id="credential"><h2>Save this access credential</h2><p>Give this credential only to its assigned team member through a private channel.</p><label>Access credential<input id="new-token" readonly></label><form method="dialog"><button>Done</button></form></dialog>
+</body>
+</html>

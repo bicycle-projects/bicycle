@@ -1,0 +1,11 @@
+# Include inside the HTTPS server block for the institution's dedicated hostname.
+# Keep the proxy-header include readable only by the Nginx administrator.
+location / {
+    client_max_body_size 64k;
+    proxy_http_version 1.1;
+    proxy_read_timeout 35s;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto https;
+    include /etc/nginx/bicycle-accounting-proxy-header.conf;
+    proxy_pass http://127.0.0.1:43530;
+}

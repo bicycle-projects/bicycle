@@ -24,6 +24,10 @@ It binds to loopback and runs offline. Stop it with Ctrl+C. Use
 `BICYCLE_DEVNET_DATA_DIR` to start with a separate test database and
 `BICYCLE_DEVNET_RPC_PORT` and `BICYCLE_DEVNET_P2P_PORT` to choose other local ports.
 
+## Bicycle Accounting
+
+The [Bicycle Accounting dashboard and API](contrib/bicycle-accounting/README.md) provide institution provisioning, double-entry journals, approval and audit controls, financial reports, and native Bicycle payment reconciliation. Run it alongside the fork’s daemon and a watch-only RPC wallet.
+
 ## Bicycle settlement on the development branch
 
 The `bicycle-development` branch uses a separate genesis, address prefixes, and network identifier. It supports `--regtest --offline` and a private loopback peer configuration. Its node and wallet RPC listeners are for loopback development. The site and institutional workspace live in the separate `~/bicycle` repository.

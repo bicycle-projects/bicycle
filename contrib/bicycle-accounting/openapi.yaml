@@ -1,0 +1,324 @@
+openapi: 3.1.0
+info:
+  title: Bicycle Accounting API
+  version: 1.0.0
+  description: |
+    Self-hosted double-entry accounting with native Bicycle settlement verification.
+    Currency amounts are strings of integer minor units. BICYCLE has 12 decimal places.
+    Every write except browser session actions takes an Idempotency-Key.
+    Use a member credential as a Bearer token. Provisioning uses a separate administrator credential.
+    Common errors are 400 invalid input, 401 unauthenticated, 403 forbidden, 404 missing or inaccessible,
+    409 state or request-key conflict, 422 invalid accounting or payment data, 429 rate limit, and 503 verifier unavailable.
+servers:
+  - url: /api/v1
+security:
+  - Member: []
+paths:
+  /session:
+    get:
+      summary: Identify the signed-in member and institution
+      responses:
+        '200': {description: Member record}
+    post:
+      summary: Sign in to a browser session using a member credential
+      responses:
+        '200': {description: Member record and an HTTP-only session cookie}
+    delete:
+      summary: Sign out of the current browser session
+      responses:
+        '200': {description: Session ended}
+  /institutions:
+    post:
+      summary: Provision an institution and its first owner
+      security:
+        - Provisioning: []
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, currency, owner, token, confirmations]
+              properties:
+                name: {type: string, maxLength: 100}
+                currency: {$ref: '#/components/schemas/Currency'}
+                owner: {type: string, maxLength: 80}
+                token: {$ref: '#/components/schemas/Token'}
+                confirmations: {type: integer, minimum: 1, maximum: 120}
+      responses:
+        '201': {description: Institution and owner record}
+  /institutions/{institution}:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    get:
+      summary: Read institution settings, current member, and wallet verification status
+      responses:
+        '200': {description: Institution overview}
+  /institutions/{institution}/accounts:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    get:
+      summary: List chart of accounts
+      responses:
+        '200': {description: Account list}
+    post:
+      summary: Add an account as an owner
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name, type, currency]
+              properties:
+                code: {type: string, maxLength: 24}
+                name: {type: string, maxLength: 80}
+                type: {enum: [asset, liability, equity, income, expense]}
+                currency: {$ref: '#/components/schemas/Currency'}
+                wallet: {type: boolean}
+      responses:
+        '200': {description: Created account}
+  /institutions/{institution}/journals:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    get:
+      summary: List journal entries, newest first
+      parameters:
+        - $ref: '#/components/parameters/Before'
+      responses:
+        '200': {description: Journal page and optional next cursor}
+    post:
+      summary: Create a balanced draft as an owner or bookkeeper
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date, currency, memo, lines]
+              properties:
+                date: {type: string, format: date}
+                currency: {$ref: '#/components/schemas/Currency'}
+                memo: {type: string, maxLength: 220}
+                receipt: {type: [string, 'null'], format: uuid}
+                lines:
+                  type: array
+                  minItems: 2
+                  maxItems: 40
+                  items:
+                    type: object
+                    required: [account, debit, credit]
+                    properties:
+                      account: {type: string, format: uuid}
+                      debit: {$ref: '#/components/schemas/Amount'}
+                      credit: {$ref: '#/components/schemas/Amount'}
+      responses:
+        '200': {description: Created draft}
+  /institutions/{institution}/journals/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Fetch one journal and its lines
+      responses:
+        '200': {description: Journal record}
+  /institutions/{institution}/journals/{id}/{action}:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+      - {name: action, in: path, required: true, schema: {enum: [approve, reject, reverse]}}
+    post:
+      summary: Post, reject, or draft a reversal
+      description: Approval and rejection require a separate owner or reviewer. Reversal requires an owner or bookkeeper.
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {type: object, required: [note], properties: {note: {type: string, maxLength: 180}}}
+                - {type: object, required: [date, memo], properties: {date: {type: string, format: date}, memo: {type: string, maxLength: 220}}}
+      responses:
+        '200': {description: Finalized entry or reversal draft}
+  /institutions/{institution}/periods/close:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    post:
+      summary: Close the books through a date as an owner
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [through], properties: {through: {type: string, format: date}}}
+      responses:
+        '200': {description: Updated institution}
+  /institutions/{institution}/reports:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    get:
+      summary: Generate a trial balance, balance sheet totals, and profit and loss totals
+      parameters:
+        - {name: currency, in: query, schema: {$ref: '#/components/schemas/Currency'}}
+        - {name: from, in: query, schema: {type: string, format: date}}
+        - {name: through, in: query, schema: {type: string, format: date}}
+      responses:
+        '200': {description: Statements, balanced status, and SHA-256 report digest}
+  /institutions/{institution}/settlements:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    get:
+      summary: List verified Bicycle payment receipts
+      parameters:
+        - $ref: '#/components/parameters/Before'
+      responses:
+        '200': {description: Receipts and optional next cursor}
+    post:
+      summary: Verify and import a Bicycle payment receipt
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, version, network, address, txid, message, signature]
+              properties:
+                kind: {const: bicycle-payment-receipt}
+                version: {const: 1}
+                network: {type: string, pattern: '^[a-f0-9]{64}$'}
+                address: {type: string}
+                txid: {type: string, pattern: '^[a-f0-9]{64}$'}
+                message: {type: string, maxLength: 240}
+                signature: {type: string}
+      responses:
+        '200': {description: Verified payment receipt}
+  /institutions/{institution}/settlements/{id}/refresh:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Recheck receipt confirmations and block placement
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        $ref: '#/components/requestBodies/EmptyObject'
+      responses:
+        '200': {description: Latest receipt observation}
+  /institutions/{institution}/wallet/challenge:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    post:
+      summary: Issue a time-limited ownership challenge for a Bicycle address
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [address], properties: {address: {type: string}}}
+      responses:
+        '200': {description: Exact message bytes to sign, network, and expiration}
+  /institutions/{institution}/wallet/verify:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    post:
+      summary: Verify the institution wallet using its spend-key signature
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [signature], properties: {signature: {type: string}}}
+      responses:
+        '200': {description: Verified address and timestamp}
+  /institutions/{institution}/members:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    get:
+      summary: List team members as an owner
+      responses:
+        '200': {description: Member records}
+    post:
+      summary: Grant access as an owner
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, role, token]
+              properties:
+                name: {type: string, maxLength: 80}
+                role: {enum: [owner, bookkeeper, reviewer, auditor]}
+                token: {$ref: '#/components/schemas/Token'}
+      responses:
+        '200': {description: Created member}
+  /institutions/{institution}/members/{id}/rotate:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Replace a member credential and end its existing browser sessions
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [token], properties: {token: {$ref: '#/components/schemas/Token'}}}
+      responses:
+        '200': {description: Updated member}
+  /institutions/{institution}/members/{id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Revoke member access and end its existing sessions
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        $ref: '#/components/requestBodies/EmptyObject'
+      responses:
+        '200': {description: Member ID and revocation time}
+  /institutions/{institution}/audit:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    get:
+      summary: Read the institution’s audit history
+      parameters:
+        - {name: before, in: query, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {description: Audit events and optional next cursor}
+components:
+  securitySchemes:
+    Member: {type: http, scheme: bearer, bearerFormat: 'bac_ + 64 hex digits'}
+    Provisioning: {type: http, scheme: bearer, bearerFormat: 'bap_ + 64 hex digits'}
+  parameters:
+    Institution: {name: institution, in: path, required: true, schema: {type: string, format: uuid}}
+    ID: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    Before: {name: before, in: query, schema: {type: string, format: uuid}}
+    Key: {name: Idempotency-Key, in: header, required: true, schema: {type: string, pattern: '^[A-Za-z0-9._:-]{8,128}$'}}
+  requestBodies:
+    EmptyObject:
+      required: true
+      content:
+        application/json:
+          schema: {type: object, maxProperties: 0}
+  schemas:
+    Currency: {enum: [USD, EUR, GBP, NGN, CAD, AUD, ZAR, INR, JPY, BICYCLE]}
+    Token: {type: string, pattern: '^bac_[a-f0-9]{64}$'}
+    Amount: {type: string, pattern: '^(0|[1-9][0-9]{0,29})$'}

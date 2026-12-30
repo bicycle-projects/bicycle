@@ -1,0 +1,33 @@
+[Unit]
+Description=Bicycle Accounting
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=bicycle-accounting
+StateDirectoryMode=0700
+WorkingDirectory=/opt/bicycle-accounting
+Environment=BICYCLE_ACCOUNTING_DATA=/var/lib/bicycle-accounting
+Environment=BICYCLE_ACCOUNTING_PROVISION_KEY_FILE=%d/provision-key
+EnvironmentFile=-/etc/bicycle-accounting/service.env
+LoadCredential=provision-key:/etc/bicycle-accounting/provision-key
+ExecStart=/usr/bin/env node /opt/bicycle-accounting/server.mjs
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
