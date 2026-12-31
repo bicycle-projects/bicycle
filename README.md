@@ -2,7 +2,7 @@
 
 Bicycle is a RandomX proof-of-work blockchain built from the Monero source tree. This repository contains the `bicycled` node, CLI and RPC wallets, native payment verification, and a self-hosted accounting dashboard. Bicycle has its own network IDs, genesis blocks, and consensus rules.
 
-[Bicycle website](http://51.81.211.5:43431/) · [Mainnet genesis preview](http://51.81.211.5:51515/explorer/mainnet) · [Bicycle Accounting guide](http://51.81.211.5:43431/accounting)
+[Bicycle website](http://51.81.211.5:43431/) · [Watch Meet Bicycle](http://51.81.211.5:43431/#introduction) · [Mainnet genesis preview](http://51.81.211.5:51515/explorer/mainnet) · [Bicycle Accounting guide](http://51.81.211.5:43431/accounting)
 
 ## Build Bicycle
 
@@ -59,7 +59,7 @@ Bicycle targets two-minute blocks. On mainnet and testnet, a block with a valid 
 
 ## Bicycle Accounting
 
-Run the institution dashboard and API from `contrib/bicycle-accounting`. It supports a chart of accounts, double-entry journals, separate approvals, period closing, financial reports, and audit history. A configured Bicycle node and watch-only wallet verify on-chain receipts. Keep company records and access credentials in your private Accounting installation. [Self-hosting instructions](contrib/bicycle-accounting/README.md) · [OpenAPI specification](contrib/bicycle-accounting/openapi.yaml)
+Run the institution dashboard and API from `contrib/bicycle-accounting`. It supports a chart of accounts, double-entry journals, separate approvals, financial reports, and audit history. Closing a period saves an encrypted snapshot. An owner can anchor its digest on Bicycle, and auditors can verify the full snapshot or a single disclosed journal. A configured Bicycle node and watch-only wallet verify on-chain receipts. [Self-hosting instructions](contrib/bicycle-accounting/README.md) · [OpenAPI specification](contrib/bicycle-accounting/openapi.yaml)
 
 ## Verify the build
 
