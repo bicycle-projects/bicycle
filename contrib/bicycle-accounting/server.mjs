@@ -1,5 +1,5 @@
-import { timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { bicycleChain } from './chain.mjs';
@@ -36,10 +36,28 @@ process.umask(0o077);
 const dataDir = resolve(env.BICYCLE_ACCOUNTING_DATA || './data');
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 check(!(statSync(dataDir).mode & 0o077), 500, 'Protect the accounting data directory with mode 0700.');
+
+function sealKey() {
+  const configured = env.BICYCLE_ACCOUNTING_SEAL_KEY_FILE;
+  const path = configured || resolve(dataDir, 'seal-key');
+  if (!configured && !existsSync(path)) {
+    const temporary = mkdtempSync(resolve(dataDir, '.seal-key-'));
+    try {
+      const file = resolve(temporary, 'key');
+      writeFileSync(file, randomBytes(32).toString('hex') + '\n', { mode: 0o600, flag: 'wx', flush: true });
+      try { linkSync(file, path); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    } finally {
+      rmSync(temporary, { recursive: true });
+    }
+  }
+  return Buffer.from(secret(path, /^[a-f0-9]{64}$/), 'hex');
+}
+
 const chain = bicycleChain({ network: env.BICYCLE_ACCOUNTING_NETWORK,
   daemonUrl: env.BICYCLE_ACCOUNTING_DAEMON_RPC, walletUrl: env.BICYCLE_ACCOUNTING_WALLET_RPC,
   walletConfig: env.BICYCLE_ACCOUNTING_WALLET_CURL_FILE });
-const ledger = openLedger(resolve(dataDir, 'ledger.sqlite'), chain);
+const ledger = openLedger(resolve(dataDir, 'ledger.sqlite'), chain, sealKey());
 const assets = new Map([
   ['/', ['text/html; charset=utf-8', './public/index.html']],
   ['/app.js', ['text/javascript; charset=utf-8', './public/app.js']],
@@ -166,7 +184,7 @@ async function route(req, res) {
   if (method === 'GET') return send(res, 200, ledger.read(member, book, segments, url.searchParams));
   check(method === 'POST', 405, 'HTTP method not allowed.');
   const data = await jsonBody(req);
-  const mayVerify = ['settlements', 'wallet'].includes(segments[0]) || segments[2] === 'approve';
+  const mayVerify = ['settlements', 'wallet', 'seals'].includes(segments[0]) || segments[2] === 'approve';
   if (mayVerify) {
     check(activeVerification.size < 8 && !activeVerification.has(member.id), 429, 'Verification is busy. Retry using the same request key.');
     activeVerification.add(member.id);

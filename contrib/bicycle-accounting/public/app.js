@@ -2,7 +2,7 @@ const $ = selector => document.querySelector(selector);
 const view = $('#view');
 const notice = $('#notice');
 const units = { USD: 2, EUR: 2, GBP: 2, NGN: 2, CAD: 2, AUD: 2, ZAR: 2, INR: 2, JPY: 0, BICYCLE: 12 };
-const Sections = ['Accounts', 'Journals', 'Reports', 'Settlements', 'Team', 'Audit'];
+const Sections = ['Accounts', 'Journals', 'Reports', 'Seals', 'Settlements', 'Team', 'Audit'];
 const types = ['asset', 'liability', 'equity', 'income', 'expense'];
 const roles = ['bookkeeper', 'reviewer', 'auditor', 'owner'];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -11,7 +11,7 @@ const stamp = value => value ? new Date(value).toLocaleString() : '—';
 const option = (value, label, select) => `<option value="${esc(value)}"${value === select ? ' selected' : ''}>${esc(label)}</option>`;
 const currencyOptions = select => Object.keys(units).map(unit => option(unit, unit, select)).join('');
 const values = form => Object.fromEntries(new FormData(form));
-const initial = () => ({ journals: null, audit: null, settlements: null });
+const initial = () => ({ journals: null, audit: null, settlements: null, sealId: null, sealedJournalOffset: 0 });
 let workspace;
 let accounts = [];
 let tab = 'Accounts';
@@ -192,8 +192,47 @@ async function reportsView() {
     <div class="actions"><button>Run report</button>${action('report-csv', 'Download CSV')}${action('report-json', 'Download JSON')}</div></form></div>
     <div class="grid">${figures}</div><div class="panel"><h3>Trial balance · ${esc(currency)}</h3><p>${result.balanced ? 'Books balance' : 'Books are out of balance'}</p>
     ${list}<p class="hash">SHA-256 ${esc(result.sha256)}</p></div>${may('owner') ? `<details class="panel"><summary>Close an accounting period</summary>
-    <p>Closing prevents further posting through the selected date. ${workspace.institution.closedThrough ? 'Currently closed through ' + esc(workspace.institution.closedThrough) + '.' : ''}</p>
+    <p>Closing locks postings through the selected date and creates a private audit snapshot. ${workspace.institution.closedThrough ? 'Currently closed through ' + esc(workspace.institution.closedThrough) + '.' : ''}</p>
     <form data-form="close"><label>Close through<input name="through" type="date" max="${date}" required></label><button>Close period</button></form></details>` : ''}`;
+}
+
+const sealState = anchor => ({ missing: 'Transaction missing', pending: 'Pending confirmation', confirmed: 'Confirmed' })[anchor?.state] || 'Awaiting anchor';
+
+async function sealsView() {
+  if (!pages.sealId) {
+    const { seals, next } = await get('/seals' + (pages.seals ? `?before=${pages.seals}` : ''));
+    return `<section class="panel"><h2>Period seals</h2><p>Close a period to create a snapshot of its journals and reports. Anchor its digest on Bicycle for independent verification.</p>${seals.length ? table(['Closed through', 'Status', 'Confirmations', ''], seals.map(seal =>
+      `<tr><td>${esc(seal.through)}</td><td>${sealState(seal.anchor)}</td><td>${seal.anchor?.confirmations ?? '—'}</td>
+      <td>${action('open-seal', 'View seal', `data-id="${seal.id}"`)}</td></tr>`)) : empty('No period seals yet.')}
+      <div class="actions">${pages.seals ? action('page', 'Latest seals') : ''}${next ? action('page', 'Older seals', `data-before="${next}"`) : ''}</div></section>`;
+  }
+
+  const id = pages.sealId;
+  const offset = pages.sealedJournalOffset;
+  const [seal, { journals, next }] = await Promise.all([get(`/seals/${id}`), get(`/seals/${id}/journals?offset=${offset}`)]);
+  const anchor = seal.anchor;
+  const canVerify = may('owner') && workspace.network.sealVerification && seal.network === workspace.network.genesis;
+  const walletSteps = may('owner') && (!anchor || anchor.state === 'missing') ? `<details class="panel"><summary>Prepare the anchor in your Bicycle wallet</summary>
+    <p>Download a wallet RPC request for a self-transfer of one atomic unit. Send the request to your authenticated spend wallet, review its fee and save its transaction ID. Broadcast separately with <code>relay_tx</code> using the returned <code>tx_metadata</code> as <code>hex</code>.</p>
+    <form data-form="seal-request" data-id="${id}" data-root="${seal.root}" data-network="${seal.network}">
+    <label>Maximum fee (BICYCLE)<input name="max_fee" inputmode="decimal" maxlength="32" placeholder="0.01" required></label>
+    <button>Download wallet RPC request</button></form></details>` : '';
+  return `<div class="actions">${action('open-seal', 'All seals')}</div><section class="panel"><h2>Seal through ${esc(seal.through)}</h2>
+    <p>${sealState(anchor)} · ${anchor?.confirmations ?? 0} of ${workspace.institution.confirmations} required confirmations</p>
+    <p>Seal digest <code class="hash">${esc(seal.root)}</code></p><p>Chain genesis <code class="hash">${esc(seal.network)}</code></p>
+    ${anchor ? `<p>Transaction <code class="hash">${esc(anchor.txid)}</code></p>
+      ${anchor.blockHash ? `<p>Block ${anchor.blockHeight} · <code class="hash">${esc(anchor.blockHash)}</code></p>` : ''}
+      <p>Last checked ${esc(stamp(anchor.checkedAt))}</p>` : ''}
+    <div class="actions">${action('export-seal', 'Download private snapshot', `data-id="${id}"`)}${anchor && canVerify ? action('refresh-seal', 'Recheck transaction', `data-id="${id}"`) : ''}</div>
+    ${canVerify && (!anchor || anchor.state === 'missing') ? `<form data-form="seal-anchor" data-id="${id}">
+      <label>Broadcast transaction ID<input name="txid" class="hash" pattern="[a-fA-F0-9]{64}" maxlength="64" required></label>
+      <button>${anchor ? 'Verify replacement transaction' : 'Verify and attach transaction'}</button></form>` : ''}
+    ${may('owner') && !canVerify ? empty('Connect a Bicycle daemon on this seal’s network to verify its transaction.') : ''}</section>${walletSteps}
+    <section class="panel"><h3>Disclose a single journal</h3><p>Each proof shares the selected journal and period details. The rest of the snapshot stays private.</p>
+    ${journals.length ? table(['Date', 'Memo', 'Currency', ''], journals.map(journal => `<tr><td>${esc(journal.date)}</td><td>${esc(journal.memo)}</td><td>${esc(journal.currency)}</td>
+      <td>${action('export-seal', 'Download journal proof', `data-id="${id}" data-journal="${journal.id}"`)}</td></tr>`)) : empty('No posted journals in this period.')}
+    <div class="actions">${offset ? action('seal-journal-page', 'Previous journals', `data-offset="${Math.max(0, offset - 50)}"`) : ''}
+    ${next !== null ? action('seal-journal-page', 'More journals', `data-offset="${next}"`) : ''}</div></section>`;
 }
 
 async function settlementsView() {
@@ -241,10 +280,10 @@ async function render() {
   const { institution, member, network } = workspace;
   $('#institution').textContent = institution.name;
   $('#context').textContent = `${member.name} · ${member.role} · ${institution.currency} · ${network.name}`;
-  $('#tabs').innerHTML = Sections.filter(name => name !== 'Team' || may('owner')).map(name =>
+  $('#tabs').innerHTML = Sections.filter(name => name === 'Team' ? may('owner') : name !== 'Seals' || may('owner', 'auditor')).map(name =>
     `<button type="button" data-section="${name}"${section === name ? ' aria-current="page"' : ''}>${name}</button>`).join('');
   view.setAttribute('aria-busy', 'true');
-  const screens = { Accounts: accountsView, Journals: journalsView, Reports: reportsView, Settlements: settlementsView, Team: teamView, Audit: auditView };
+  const screens = { Accounts: accountsView, Journals: journalsView, Reports: reportsView, Seals: sealsView, Settlements: settlementsView, Team: teamView, Audit: auditView };
   try {
     accounts = (await get('/accounts')).accounts;
     if (next !== generation) return;
@@ -333,7 +372,18 @@ view.addEventListener('submit', event => {
       return;
     } else if (kind === 'close') {
       if (!confirm(`Close the books through ${data.through}?`)) return;
-      await post('/periods/close', data);
+      const closed = await post('/periods/close', data);
+      pages.sealId = closed.seal.id;
+      pages.sealedJournalOffset = 0;
+      tab = 'Seals';
+    } else if (kind === 'seal-anchor') {
+      await post(`/seals/${id}/anchor`, { txid: data.txid.trim().toLowerCase() });
+    } else if (kind === 'seal-request') {
+      const maxFee = data.max_fee.trim();
+      if (BigInt(atomic(maxFee, 'BICYCLE')) <= 0n) throw new Error('Enter a positive fee limit.');
+      const payload = { jsonrpc: '2.0', id, method: 'bicycle_prepare_accounting_seal',
+        params: { root: form.dataset.root, network: form.dataset.network, max_fee: maxFee } };
+      return download(`bicycle-seal-wallet-${id}.json`, JSON.stringify(payload, null, 2), 'application/json');
     } else if (kind === 'receipt') {
       let receipt;
       try { receipt = JSON.parse(data.receipt); }
@@ -355,7 +405,8 @@ view.addEventListener('submit', event => {
     }
     workspace = await get('');
     await render();
-    showNotice(kind === 'challenge' ? 'Wallet verification challenge ready.' : 'Changes saved.');
+    showNotice(kind === 'close' ? 'Period closed. The audit snapshot is ready to anchor.' :
+      kind === 'challenge' ? 'Wallet verification challenge ready.' : 'Changes saved.');
   });
 });
 
@@ -378,6 +429,18 @@ view.addEventListener('click', event => {
     if (kind === 'page') {
       const field = tab === 'Settlements' ? 'settlementCursor' : tab.toLowerCase();
       pages[field] = before || null;
+    } else if (kind === 'open-seal') {
+      pages.sealId = id || null;
+      pages.sealedJournalOffset = 0;
+    } else if (kind === 'seal-journal-page') {
+      pages.sealedJournalOffset = Number(button.dataset.offset);
+    } else if (kind === 'refresh-seal') {
+      const seal = await post(`/seals/${id}/refresh`, {});
+      showNotice(`${sealState(seal.anchor)} · ${seal.anchor.confirmations} confirmations.`);
+    } else if (kind === 'export-seal') {
+      const journal = button.dataset.journal;
+      const bundle = await get(`/seals/${id}/${journal ? `proof?journal=${journal}` : 'export'}`);
+      return download(`bicycle-${journal ? 'journal-proof-' + journal : 'period-seal-' + id}.json`, JSON.stringify(bundle, null, 2), 'application/json');
     } else if (kind === 'refresh-receipt') {
       const receipt = await post(`/settlements/${id}/refresh`, {});
       showNotice(`Settlement status: ${receipt.state}.`);

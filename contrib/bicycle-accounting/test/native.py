@@ -213,6 +213,35 @@ def check_network(network):
         report = api(book + '/reports?currency=BICYCLE&through=2020-01-01')
         assert report['balanced'] and report['totals']['income'] == str(AMOUNT)
         print('Native spend-key verification, watch-only receipt validation, transaction confirmation, and accounting posting passed.')
+        seal = api(book + '/periods/close', {'through': '2020-01-01'})['seal']
+        path = book + '/seals/' + seal['id']
+        expect(422, lambda: api(path + '/anchor', {'txid': txid}))
+        wallet('refresh', {'start_height': 0})
+        params = {'network': genesis, 'root': seal['root'], 'max_fee': '0.000000000001'}
+        try:
+            wallet('bicycle_prepare_accounting_seal', params)
+        except RuntimeError as error:
+            assert 'exceeds the fee ceiling' in str(error)
+        else:
+            raise AssertionError('Bicycle accepted an accounting seal above its fee ceiling.')
+        prepared = wallet('bicycle_prepare_accounting_seal', {**params, 'max_fee': '0.1'})
+        seal_txid = prepared['tx_hash']
+        assert prepared['root'] == seal['root'] and prepared['fee'] > 0
+        expect(409, lambda: api(path + '/anchor', {'txid': seal_txid}))
+        assert wallet('relay_tx', {'hex': prepared['tx_metadata']})['tx_hash'] == seal_txid
+        pending = api(path + '/anchor', {'txid': seal_txid})['anchor']
+        assert pending['state'] == 'pending' and pending['blockHeight'] is None
+        daemon('generateblocks', {'wallet_address': sender, 'amount_of_blocks': 2})
+        anchored = api(path + '/refresh', {})['anchor']
+        assert anchored['state'] == 'confirmed' and anchored['confirmations'] >= 2
+        for kind in ['export', 'proof?journal=' + entry['id']]:
+            bundle = api(path + '/' + kind)
+            assert bundle['anchor']['blockHash'] == anchored['blockHash'] and bundle['root'] == seal['root']
+            bundle_file = root / 'bundle.json'
+            bundle_file.write_text(json.dumps(bundle))
+            subprocess.run(['node', str(APP / 'verify-seal.mjs'), str(bundle_file), '--transaction', seal_txid,
+                            '--network', network, '--daemon', daemon_url], check=True, capture_output=True, text=True)
+        print('Native accounting seal fee limit, explicit relay, mempool, confirmation and independent audit verification passed.')
 
 
 if __name__ == '__main__':

@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Bicycle Accounting API
-  version: 1.0.0
+  version: 1.1.0
   description: |
-    Self-hosted double-entry accounting with native Bicycle settlement verification.
+    Self-hosted double-entry accounting with Bicycle settlement verification and period seals.
     Currency amounts are strings of integer minor units. BICYCLE has 12 decimal places.
     Every write except browser session actions takes an Idempotency-Key.
     Use a member credential as a Bearer token. Provisioning uses a separate administrator credential.
@@ -161,7 +161,92 @@ paths:
           application/json:
             schema: {type: object, required: [through], properties: {through: {type: string, format: date}}}
       responses:
-        '200': {description: Updated institution}
+        '200': {description: Updated institution with the newly created seal in the `seal` field}
+  /institutions/{institution}/seals:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+    get:
+      summary: List period seals as an owner or auditor
+      parameters:
+        - {name: before, in: query, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: Seal summaries and an optional next date cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  seals: {type: array, items: {$ref: '#/components/schemas/PeriodSeal'}}
+                  next: {type: [string, 'null'], format: date}
+  /institutions/{institution}/seals/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Get the seal digest and latest checked anchor status as an owner or auditor
+      responses:
+        '200': {$ref: '#/components/responses/PeriodSeal'}
+  /institutions/{institution}/seals/{id}/journals:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: List journal summaries from the sealed snapshot as an owner or auditor
+      parameters:
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200': {description: Journal IDs, dates, currencies, memos and next offset if available}
+  /institutions/{institution}/seals/{id}/export:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Export the full private snapshot as an owner or auditor
+      responses:
+        '200': {$ref: '#/components/responses/SealBundle'}
+  /institutions/{institution}/seals/{id}/proof:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Export a proof for one posted journal as an owner or auditor
+      parameters:
+        - {name: journal, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/SealBundle'}
+  /institutions/{institution}/seals/{id}/anchor:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Verify and attach an already broadcast seal transaction as an owner
+      description: A replacement is accepted after the previous transaction is freshly confirmed missing from the chain and pool.
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [txid]
+              properties:
+                txid: {$ref: '#/components/schemas/Hash'}
+      responses:
+        '200': {$ref: '#/components/responses/PeriodSeal'}
+  /institutions/{institution}/seals/{id}/refresh:
+    parameters:
+      - $ref: '#/components/parameters/Institution'
+      - $ref: '#/components/parameters/ID'
+    post:
+      summary: Recheck the saved anchor against the current Bicycle chain as an owner
+      parameters:
+        - $ref: '#/components/parameters/Key'
+      requestBody:
+        $ref: '#/components/requestBodies/EmptyObject'
+      responses:
+        '200': {$ref: '#/components/responses/PeriodSeal'}
   /institutions/{institution}/reports:
     parameters:
       - $ref: '#/components/parameters/Institution'
@@ -318,7 +403,62 @@ components:
       content:
         application/json:
           schema: {type: object, maxProperties: 0}
+  responses:
+    PeriodSeal:
+      description: Immutable period commitment and the latest saved chain observation
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/PeriodSeal'}
+    SealBundle:
+      description: Private versioned verification bundle with optional last observed anchor
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/SealBundle'}
   schemas:
     Currency: {enum: [USD, EUR, GBP, NGN, CAD, AUD, ZAR, INR, JPY, BICYCLE]}
     Token: {type: string, pattern: '^bac_[a-f0-9]{64}$'}
     Amount: {type: string, pattern: '^(0|[1-9][0-9]{0,29})$'}
+    Hash: {type: string, pattern: '^[a-f0-9]{64}$'}
+    SealAnchor:
+      type: object
+      properties:
+        txid: {$ref: '#/components/schemas/Hash'}
+        state: {enum: [pending, confirmed, missing]}
+        blockHash:
+          anyOf: [{$ref: '#/components/schemas/Hash'}, {type: 'null'}]
+        blockHeight: {type: [integer, 'null'], minimum: 1}
+        confirmations: {type: integer, minimum: 0}
+        checkedAt: {type: integer, description: Unix time in milliseconds}
+    PeriodSeal:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        format: {const: bicycle-accounting-seal-v1}
+        previousClose: {type: [string, 'null'], format: date}
+        through: {type: string, format: date}
+        createdAt: {type: integer, description: Unix time in milliseconds}
+        network: {$ref: '#/components/schemas/Hash'}
+        root: {$ref: '#/components/schemas/Hash'}
+        leafCount: {type: integer, minimum: 1}
+        anchor:
+          anyOf: [{$ref: '#/components/schemas/SealAnchor'}, {type: 'null'}]
+    SealBundle:
+      type: object
+      required: [format, type, root, leafCount, leaves]
+      properties:
+        format: {const: bicycle-accounting-seal-v1}
+        type: {enum: [snapshot, journal-proof]}
+        root: {$ref: '#/components/schemas/Hash'}
+        leafCount: {type: integer, minimum: 1}
+        leaves:
+          type: array
+          items:
+            type: object
+            required: [index, salt, record]
+            properties:
+              index: {type: integer, minimum: 0}
+              salt: {$ref: '#/components/schemas/Hash'}
+              record: {type: object}
+              siblings: {type: array, items: {$ref: '#/components/schemas/Hash'}}
+        anchor:
+          anyOf: [{$ref: '#/components/schemas/SealAnchor'}, {type: 'null'}]

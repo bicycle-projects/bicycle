@@ -26,7 +26,7 @@ It binds to loopback and runs offline. Stop it with Ctrl+C. Use
 
 ## Bicycle Accounting
 
-The [Bicycle Accounting dashboard and API](contrib/bicycle-accounting/README.md) provide institution provisioning, double-entry journals, approval and audit controls, financial reports, and native Bicycle payment reconciliation. Run it alongside the fork’s daemon and a watch-only RPC wallet.
+The [Bicycle Accounting dashboard and API](contrib/bicycle-accounting/README.md) provide institution provisioning, double-entry journals, approval and audit controls, financial reports, native Bicycle payment reconciliation, and private period snapshots with on-chain seals. Run it alongside the fork’s daemon and a watch-only RPC wallet.
 
 ## Bicycle settlement on the development branch
 
@@ -117,7 +117,7 @@ BICYCLE_NATIVE_BIN="$PWD/build/bicycle-mainnet-candidate/bin" \
   python3 contrib/bicycle-accounting/test/native.py --network all
 ```
 
-The local check uses temporary directories and loopback RPC. It checks the genesis pins, native wallet settlement RPCs, and the first block template on isolated mainnet and testnet nodes. It also mines a development payment and confirms that it can be posted in Bicycle Accounting. The daemon and wallets report their Bicycle source revision in `--version`. Native daemon updates are distributed through signed Bicycle releases.
+The local check uses temporary directories and loopback RPC. It checks the genesis pins, native wallet settlement RPCs, and the first block template on isolated mainnet and testnet nodes. On a development chain it mines and posts a payment, then confirms a period seal and verifies both audit export formats. The daemon and wallets report their Bicycle source revision in `--version`. Native daemon updates are distributed through signed Bicycle releases.
 
 From the clean release revision, export a source bundle with the pinned dependencies included. The archive records the Git revision and each submodule revision in `SOURCE-REVISIONS`. Its CMake build can run from the extracted tree.
 

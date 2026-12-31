@@ -9,13 +9,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { openLedger } from '../ledger.mjs';
+import { transactionSeal, verifySeal } from '../seal.mjs';
 
 const token = () => `bac_${randomBytes(32).toString('hex')}`;
 const date = '2020-01-01';
 const query = (values = {}) => new URLSearchParams(values);
 
 test('exact journals, separate review, report ranges, close, and reversals', async () => {
-  const ledger = openLedger(':memory:', { publicStatus: {} });
+  const genesis = 'b'.repeat(64);
+  const ledger = openLedger(':memory:', { publicStatus: { genesis }, genesis });
   const ownerToken = token();
   const { institution: book } = ledger.enroll({ name: 'Accounting test', currency: 'USD', owner: 'Owner', token: ownerToken, confirmations: 2 });
   const owner = ledger.memberForToken(ownerToken);
@@ -47,7 +49,25 @@ test('exact journals, separate review, report ranges, close, and reversals', asy
   assert.equal(report.totals.totalEquity, large);
   assert.equal(report.balanced, true);
   assert.match(report.sha256, /^[a-f0-9]{64}$/);
-  await command(owner, 'periods/close', { through: date });
+  const { seal } = await command(owner, 'periods/close', { through: date });
+  const exportSeal = () => ledger.read(owner, book, ['seals', seal.id, 'export'], query());
+  const snapshot = exportSeal();
+  assert.equal(verifySeal(snapshot, seal.root), true);
+  const envelope = ledger.db.prepare('SELECT snapshot FROM period_seals WHERE id=?').get(seal.id).snapshot;
+  assert.equal(Buffer.from(envelope).includes(Buffer.from('Large invoice')), false);
+  assert.throws(() => ledger.db.exec('DELETE FROM period_seals'), /immutable/);
+  const proof = ledger.read(owner, book, ['seals', seal.id, 'proof'], query({ journal: entry.id }));
+  assert.equal(proof.leaves.length, 2);
+  assert.equal(proof.leaves[1].record.reviewer.name, 'Reviewer');
+  assert.equal(verifySeal(proof, seal.root), true);
+  assert.equal(verifySeal(proof, 'e'.repeat(64)), false);
+  const altered = structuredClone(proof);
+  altered.leaves[1].record.journal.lines[0].debit = '1';
+  assert.equal(verifySeal(altered, seal.root), false);
+  const extraSibling = structuredClone(proof);
+  extraSibling.leaves[1].siblings.push('0'.repeat(64));
+  assert.equal(verifySeal(extraSibling, seal.root), false);
+  assert.throws(() => ledger.read(reviewer, book, ['seals', seal.id, 'export'], query()), { status: 403 });
   await assert.rejects(command(owner, `journals/${entry.id}/reverse`, { date, memo: 'In locked period' }), { status: 409 });
   const reversal = await command(owner, `journals/${entry.id}/reverse`, { date: '2020-01-02', memo: 'Correct prior posting' });
   assert.equal(reversal.reversalOf, entry.id);
@@ -55,7 +75,90 @@ test('exact journals, separate review, report ranges, close, and reversals', asy
   const next = ledger.read(owner, book, ['reports'], query({ from: '2020-01-02', through: '2020-01-02' }));
   assert.equal(next.totals.assets, '0');
   assert.equal(next.totals.income, `-${large}`);
+  const later = (await command(owner, 'periods/close', { through: '2020-01-02' })).seal;
+  const laterExport = ledger.read(owner, book, ['seals', later.id, 'export'], query());
+  assert.equal(later.previousClose, date);
+  assert.deepEqual(laterExport.leaves.filter(leaf => leaf.record.kind === 'journal').map(leaf => leaf.record.journal.id), [reversal.id]);
+  assert.deepEqual(exportSeal(), snapshot);
   ledger.db.close();
+});
+
+test('seal anchor status is scoped, reconciled after a reorg, and replaceable once missing', async () => {
+  const genesis = 'b'.repeat(64);
+  const first = 'c'.repeat(64), replacement = 'd'.repeat(64), wrong = 'e'.repeat(64);
+  const observed = new Map();
+  const ledger = openLedger(':memory:', { genesis, observeSeal: async (txid, root) => {
+    const result = observed.get(txid);
+    if (!result) return { state: 'missing', confirmations: 0 };
+    assert.equal(root, result.root);
+    return result;
+  } });
+  const ownerToken = token();
+  const { institution: book } = ledger.enroll({ name: 'First institution', currency: 'BICYCLE', owner: 'Owner', token: ownerToken, confirmations: 2 });
+  const owner = ledger.memberForToken(ownerToken);
+  const command = (path, data, key = randomUUID()) => ledger.write(owner, book, path.split('/'), data, key, '/' + path);
+  const key = randomUUID();
+  const { seal } = await command('periods/close', { through: date }, key);
+  assert.deepEqual(await command('periods/close', { through: date }, key), { ...book, closedThrough: date, seal });
+  const path = `seals/${seal.id}`;
+  const auditorToken = token();
+  await command('members', { name: 'Auditor', role: 'auditor', token: auditorToken });
+  const auditor = ledger.memberForToken(auditorToken);
+  assert.equal(ledger.read(auditor, book, ['seals', seal.id], query()).root, seal.root);
+  await assert.rejects(ledger.write(auditor, book, [...path.split('/'), 'anchor'], { txid: first }, randomUUID(), `/${path}/anchor`), { status: 403 });
+  const otherToken = token();
+  const { institution: other } = ledger.enroll({ name: 'Second institution', currency: 'BICYCLE', owner: 'Owner', token: otherToken, confirmations: 2 });
+  assert.throws(() => ledger.read(ledger.memberForToken(otherToken), other, ['seals', seal.id], query()), { status: 404 });
+  await assert.rejects(command(`${path}/anchor`, { txid: wrong }), { status: 409 });
+  observed.set(first, { root: seal.root, state: 'pending', confirmations: 0 });
+  assert.equal((await command(`${path}/anchor`, { txid: first })).anchor.state, 'pending');
+  const confirmed = { root: seal.root, state: 'confirmed', confirmations: 3, blockHeight: 92, blockHash: 'a'.repeat(64) };
+  observed.set(first, confirmed);
+  assert.equal((await command(`${path}/refresh`, {})).anchor.blockHash, confirmed.blockHash);
+  observed.delete(first);
+  const missing = (await command(`${path}/refresh`, {})).anchor;
+  assert.equal(missing.state, 'missing');
+  assert.equal(missing.blockHash, null);
+  observed.set(replacement, { ...confirmed, blockHeight: 95 });
+  observed.set(first, confirmed);
+  await assert.rejects(command(`${path}/anchor`, { txid: replacement }), { status: 409 });
+  observed.delete(first);
+  const replaced = await command(`${path}/anchor`, { txid: replacement });
+  assert.equal(replaced.anchor.txid, replacement);
+  assert.equal(replaced.anchor.blockHeight, 95);
+  assert.equal(replaced.root, seal.root);
+  ledger.db.close();
+});
+
+test('only a complete, unique transaction seal nonce is accepted', () => {
+  const root = 'a'.repeat(64);
+  const field = [...Buffer.from('BicycleAccountingSealV1:'), ...Buffer.from(root, 'hex')];
+  const nonce = [2, field.length, ...field];
+  const pubkey = [1, ...Buffer.alloc(32, 1)];
+  assert.equal(transactionSeal([...pubkey, ...nonce, 2, 9, ...Buffer.alloc(9), 0]), root);
+  assert.equal(transactionSeal([...pubkey, ...nonce, ...nonce]), null);
+  assert.equal(transactionSeal([2, field.length + 1, 1, ...field]), null);
+  assert.equal(transactionSeal([...pubkey, ...nonce.slice(0, -1)]), null);
+  assert.equal(transactionSeal([2, field.length | 128, 0, ...field]), null);
+});
+
+test('seals retain their original encryption key across a database restore', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'bicycle-seal-key-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filename = join(directory, 'books.sqlite');
+  const chain = { genesis: 'b'.repeat(64) };
+  const key = randomBytes(32);
+  const ownerToken = token();
+  const ledger = openLedger(filename, chain, key);
+  const { institution: book } = ledger.enroll({ name: 'Restored books', currency: 'USD', owner: 'Owner', token: ownerToken, confirmations: 2 });
+  const { seal } = await ledger.write(ledger.memberForToken(ownerToken), book, ['periods', 'close'], { through: date }, randomUUID(), '/periods/close');
+  ledger.db.close();
+  assert.throws(() => openLedger(filename, chain, randomBytes(32)), /Restore the original accounting seal encryption key/);
+  const restored = openLedger(filename, chain, key);
+  try {
+    const bundle = restored.read(restored.memberForToken(ownerToken), book, ['seals', seal.id, 'export'], query());
+    assert.equal(verifySeal(bundle, seal.root), true);
+  } finally { restored.db.close(); }
 });
 
 test('receipts are checked freshly, scoped to the institution, and used once', async () => {

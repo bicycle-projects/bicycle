@@ -1251,9 +1251,12 @@ namespace tools
   //------------------------------------------------------------------------------------------------------------------------------
   bool wallet_rpc_server::on_transfer(const wallet_rpc::COMMAND_RPC_TRANSFER::request& req, wallet_rpc::COMMAND_RPC_TRANSFER::response& res, epee::json_rpc::error& er, const connection_context *ctx)
   {
+    return transfer_with_extra(req, res, er, {});
+  }
 
+  bool wallet_rpc_server::transfer_with_extra(const wallet_rpc::COMMAND_RPC_TRANSFER::request& req, wallet_rpc::COMMAND_RPC_TRANSFER::response& res, epee::json_rpc::error& er, std::vector<uint8_t> extra)
+  {
     std::vector<cryptonote::tx_destination_entry> dsts;
-    std::vector<uint8_t> extra;
 
     LOG_PRINT_L3("on_transfer starts");
     if (m_restricted)
@@ -2952,6 +2955,65 @@ namespace tools
     res.amount = amount;
     res.fee = prepared.fee;
     res.unsigned_txset = std::move(prepared.unsigned_txset);
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool wallet_rpc_server::on_bicycle_prepare_accounting_seal(const wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_ACCOUNTING_SEAL::request& req, wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_ACCOUNTING_SEAL::response& res, epee::json_rpc::error& er, const connection_context *ctx)
+  {
+    CHECK_IF_RESTRICTED_BACKGROUND_SYNCING();
+    if (m_wallet->watch_only() || m_wallet->multisig() || req.account_index >= m_wallet->get_num_subaddress_accounts())
+    {
+      er.code = WALLET_RPC_ERROR_CODE_DENIED;
+      er.message = "An accounting seal requires an existing account in a single-signer spend wallet";
+      return false;
+    }
+
+    uint64_t max_fee = 0;
+    std::string root_bytes;
+    if (req.root.size() != 64 || req.root.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        !epee::string_tools::parse_hexstr_to_binbuff(req.root, root_bytes) ||
+        req.max_fee.size() > 32 || !cryptonote::parse_amount(max_fee, req.max_fee) || !max_fee)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_WRONG_URI;
+      er.message = "Expected a lowercase accounting root and a positive fee ceiling in BICYCLE";
+      return false;
+    }
+
+    cryptonote::COMMAND_RPC_BICYCLE_TX_STATUS::response anchor{};
+    if (!bicycle_anchor(*m_wallet, req.network, "", anchor, er))
+      return false;
+
+    // On-chain accounting seal format v1. The nonce contains only the marker and 32 root bytes.
+    std::vector<uint8_t> extra;
+    if (!cryptonote::add_extra_nonce_to_tx_extra(extra, "BicycleAccountingSealV1:" + root_bytes))
+    {
+      er.code = WALLET_RPC_ERROR_CODE_TX_NOT_POSSIBLE;
+      er.message = "Could not encode the accounting seal";
+      return false;
+    }
+
+    wallet_rpc::COMMAND_RPC_TRANSFER::request transfer{};
+    wallet_rpc::transfer_destination recipient{};
+    recipient.address = m_wallet->get_subaddress_as_str({req.account_index, 0});
+    recipient.amount = 1;
+    transfer.destinations.push_back(recipient);
+    transfer.account_index = req.account_index;
+    transfer.do_not_relay = true;
+    transfer.get_tx_metadata = true;
+    wallet_rpc::COMMAND_RPC_TRANSFER::response prepared{};
+    if (!transfer_with_extra(transfer, prepared, er, std::move(extra)))
+      return false;
+    if (prepared.tx_metadata.empty() || prepared.tx_hash.empty() || prepared.amount != 1 || prepared.fee > max_fee)
+    {
+      er.code = WALLET_RPC_ERROR_CODE_TX_NOT_POSSIBLE;
+      er.message = "The accounting seal exceeds the fee ceiling or could not be signed";
+      return false;
+    }
+    res.network = req.network;
+    res.root = req.root;
+    res.tx_hash = std::move(prepared.tx_hash);
+    res.tx_metadata = std::move(prepared.tx_metadata);
+    res.fee = prepared.fee;
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------

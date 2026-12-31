@@ -1542,6 +1542,43 @@ namespace wallet_rpc
     typedef epee::misc_utils::struct_init<response_t> response;
   };
 
+  struct COMMAND_RPC_BICYCLE_PREPARE_ACCOUNTING_SEAL
+  {
+    struct request_t
+    {
+      std::string network;
+      std::string root;
+      std::string max_fee;
+      uint32_t account_index;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(network)
+        KV_SERIALIZE(root)
+        KV_SERIALIZE(max_fee)
+        KV_SERIALIZE_OPT(account_index, (uint32_t)0)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<request_t> request;
+
+    struct response_t
+    {
+      std::string network;
+      std::string root;
+      std::string tx_hash;
+      std::string tx_metadata;
+      uint64_t fee;
+
+      BEGIN_KV_SERIALIZE_MAP()
+        KV_SERIALIZE(network)
+        KV_SERIALIZE(root)
+        KV_SERIALIZE(tx_hash)
+        KV_SERIALIZE(tx_metadata)
+        KV_SERIALIZE(fee)
+      END_KV_SERIALIZE_MAP()
+    };
+    typedef epee::misc_utils::struct_init<response_t> response;
+  };
+
   typedef std::vector<uint64_t> amounts_container;
   struct transfer_entry
   {

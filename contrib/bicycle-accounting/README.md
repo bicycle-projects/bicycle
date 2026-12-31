@@ -23,9 +23,51 @@ Open `http://127.0.0.1:43530/` on the server or forward port `43530` over SSH fr
 2. Save a balanced journal from an owner or bookkeeper account. Each entry uses one currency. In the API pass minor units as strings, such as `"1250"` for USD 12.50 or `"2500000000000"` for 2.5 BICYCLE.
 3. A different owner or reviewer approves or rejects the entry. Posted entries are immutable through the application. Correct a posting by drafting a reversal for an open date and having it reviewed.
 4. Run reports per currency. The trial balance and balance sheet are cumulative through the report end date. Profit and loss and period movement use the selected date range. Download JSON or CSV from **Reports**.
-5. After reviewing all drafts through a date, an owner can close the books through that date. Future postings use later dates.
+5. After reviewing all drafts through a date, an owner can close the books through that date. The close creates a private audit snapshot under **Seals**. Future postings use later dates.
 
 The database stores private books, members, and audit events. The Bicycle chain independently records confirmed payments. Reports have a deterministic SHA-256 digest for comparison with an exported copy. The dashboard covers the general ledger and settlement evidence. Payroll, tax filings, automatic currency conversion, and custodial transfers are outside this release.
+
+## Anchor a closed period on Bicycle
+
+Each close captures the period dates, posted journal lines, referenced accounts, approvals, reversals, recorded settlement evidence, and reports for each ledger currency. The service encrypts the snapshot with AES-256-GCM. Owners and auditors can export the complete snapshot or a proof that discloses a single journal with its approval and period context. Store exported JSON as confidential financial data. Periods closed before installing this version keep their existing close dates. Sealing starts with the next close.
+
+1. Open **Seals** as the owner, select a period, and expand **Prepare the anchor in your Bicycle wallet**. Enter a maximum fee in BICYCLE and download the request JSON.
+2. Submit the request to an authenticated, updated `monero-wallet-rpc` instance that has the institution's single-signer spending wallet open. The RPC prepares a self-transfer of one atomic BICYCLE unit from the selected account and returns the fee in atomic units. Review the fee. Retain the transaction ID before relaying the signed transaction once. Keep `tx_metadata` private.
+3. Paste the broadcast transaction ID into **Verify and attach transaction**. Use **Recheck transaction** to update the block and confirmations. If the saved transaction disappears from the chain and pool, refresh its status before attaching a replacement. The snapshot and digest stay fixed.
+
+Here is a loopback example using a private curl configuration for the spending wallet. Set the RPC URL to the spending wallet's port and save the downloaded request as `bicycle-seal-wallet-request.json`. Run the prepare request first.
+
+```sh
+umask 077
+wallet_rpc=http://127.0.0.1:18083/json_rpc
+curl --disable --config ./treasury-curl.conf --digest --noproxy '*' \
+  --fail --silent --show-error --header 'Content-Type: application/json' \
+  --data-binary @bicycle-seal-wallet-request.json "$wallet_rpc" > seal-prepared.json
+jq -e '.result | {root, tx_hash, fee}' seal-prepared.json
+```
+
+After reviewing the transaction, relay it with the same wallet. If the relay response is lost, look up `tx_hash` before preparing another transaction.
+
+```sh
+jq -ec '.result | select(.tx_metadata | length > 0) |
+  {jsonrpc:"2.0", id:"seal", method:"relay_tx", params:{hex:.tx_metadata}}' seal-prepared.json |
+  curl --disable --config ./treasury-curl.conf --digest --noproxy '*' \
+    --fail --silent --show-error --header 'Content-Type: application/json' \
+    --data-binary @- "$wallet_rpc"
+```
+
+The public marker is `BicycleAccountingSealV1:` in a transaction-extra nonce followed by the raw 32-byte root. The commitment proves the disclosed bytes match data sealed by the anchor's block. Establish the institution's identity and the accuracy of its records through normal audit procedures. The network requires its normal transaction fee and uses the existing transaction format. The server can verify seals with just `BICYCLE_ACCOUNTING_NETWORK` and `BICYCLE_ACCOUNTING_DAEMON_RPC`. Add the watch-only RPC and curl configuration for invoice and settlement verification.
+
+### Verify a disclosure independently
+
+Run the verifier on the downloaded JSON with an independently obtained transaction ID and your synchronized Bicycle daemon. Choose your organization's required confirmation depth. The example below uses two confirmations. With a root already obtained over a trusted channel, use `--root "$trusted_root"` in place of the transaction, network and daemon options. Verification with `--root` checks the commitment offline.
+
+```sh
+node verify-seal.mjs bicycle-period-seal.json --transaction "$anchor_txid" \
+  --daemon http://127.0.0.1:18081/json_rpc --network mainnet --confirmations 2
+```
+
+The `bicycle-accounting-seal-v1` format hashes each record as SHA-256 over byte `00`, a random 32-byte salt, and the UTF-8 canonical JSON. Object keys are sorted by JavaScript UTF-16 order with no extra whitespace. Adjacent nodes hash as SHA-256 over byte `01` and the two raw child hashes. An odd final node advances unchanged. The digest hashes byte `02`, the format name followed by a NUL byte, an 8-byte big-endian leaf count, and the raw tree root. The first leaf is the period manifest, followed by journals in date and ID order and reports in currency order. Journal proofs supply the two disclosed leaves with their zero-based indices and sibling hashes from bottom to top. Confirmation fields in an export record the latest check and can be reverified independently.
 
 ## Configure native Bicycle verification
 
@@ -89,6 +131,8 @@ Serve the application on a dedicated HTTPS hostname. Set `BICYCLE_ACCOUNTING_MOD
 The [systemd unit](deploy/bicycle-accounting.service) runs the service as a dedicated dynamic user and limits network access to loopback. Install the app under `/opt/bicycle-accounting`, install Node.js 24 on the service’s PATH, set private options in `/etc/bicycle-accounting/service.env`, and store the root-owned provisioning key at `/etc/bicycle-accounting/provision-key` with mode `0600`. When using systemd credentials for the verifier and HTTPS proxy, set their environment paths under `/run/credentials/bicycle-accounting.service/` and add matching `LoadCredential=` entries to a service drop-in. Use the provisioning key only to open institutions. Disable provisioning by removing its environment setting and credential mount after enrollment.
 
 The ledger contains financial records and payment evidence. Restrict access to the data directory and use encrypted storage and backups. Use SQLite’s online backup API or SQLite CLI `.backup` while the service is running. Test restores using a separate service instance and copy back only after checking `PRAGMA integrity_check` on the restored database. For example, from a maintenance account with filesystem access run the following. Protect the destination with access controls and encryption.
+
+Back up the seal key separately under equivalent access controls. By default the service creates a mode `0600` file named `seal-key` in the accounting data directory. For production you can set `BICYCLE_ACCOUNTING_SEAL_KEY_FILE` to a private 64-hex-digit credential file, including a systemd `LoadCredential` path. Use the same 32-byte key when restoring or moving an existing database. Losing the key makes its sealed snapshots unreadable.
 
 ```sh
 umask 077

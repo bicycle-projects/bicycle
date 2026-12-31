@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { check } from './ledger.mjs';
+import { transactionSeal } from './seal.mjs';
 
 const hash = /^[a-f0-9]{64}$/;
 const addressPattern = /^[1-9A-HJ-NP-Za-km-z]{95,115}$/;
@@ -27,14 +28,14 @@ export function bicycleChain({ network = 'fakechain', daemonUrl, walletUrl, wall
   check(Object.hasOwn(networks, network), 500, 'Choose fakechain, testnet or mainnet for Bicycle.');
   const genesis = networks[network];
   const enabled = Boolean(daemonUrl && walletUrl && walletConfig);
-  check(enabled || (!daemonUrl && !walletUrl && !walletConfig), 500, 'Configure both Bicycle RPCs and the authenticated wallet curl file together.');
-  const daemon = enabled ? endpoint(daemonUrl) : null;
+  check(enabled || (!walletUrl && !walletConfig), 500, 'Configure both Bicycle RPCs and the authenticated wallet curl file together.');
+  const daemon = daemonUrl ? endpoint(daemonUrl) : null;
   const wallet = enabled ? endpoint(walletUrl) : null;
-  const publicStatus = { name: network === 'fakechain' ? 'development' : network, genesis, configured: enabled };
+  const publicStatus = { name: network === 'fakechain' ? 'development' : network, genesis, configured: enabled, sealVerification: Boolean(daemon) };
   const payload = (method, params) => ({ jsonrpc: '2.0', id: 'accounting', method, params });
 
   async function daemonCall(method, params = {}, path = '/json_rpc') {
-    check(enabled, 503, 'Configure Bicycle verification to use this action.');
+    check(daemon, 503, 'Configure the Bicycle daemon to verify this transaction.');
     let body;
     try {
       const response = await fetch(new URL(path, daemon), {
@@ -97,30 +98,32 @@ export function bicycleChain({ network = 'fakechain', daemonUrl, walletUrl, wall
     return { address: data.address, txid: data.txid, message: data.message, signature: data.signature, network: genesis };
   }
 
-  async function observe(evidence, minimum) {
-    check(evidence.network === genesis, 409, 'This receipt belongs to a different Bicycle chain.');
+  async function findTransaction(txid) {
     await anchor();
-    const listing = await daemonCall(null, { txs_hashes: [evidence.txid], decode_as_json: true }, '/get_transactions');
-    const tx = listing.txs?.find(candidate => candidate.tx_hash === evidence.txid);
-    if (!tx || tx.in_pool) return { state: tx ? 'pending' : 'missing', confirmations: 0 };
-    check(Number.isSafeInteger(tx.block_height) && tx.block_height > 0, 503, 'Bicycle did not return the transaction block height.');
+    const listing = await daemonCall(null, { txs_hashes: [txid], decode_as_json: true }, '/get_transactions');
+    const tx = listing.txs?.find(candidate => candidate.tx_hash === txid);
+    check(tx || listing.missed_tx?.includes(txid), 503, 'Bicycle did not return a transaction lookup result.');
+    return tx;
+  }
+
+  function regularTransaction(tx) {
     let decoded;
     try {
       decoded = JSON.parse(tx.as_json);
     } catch {
       check(false, 503, 'Bicycle did not return the transaction details.');
     }
-    check(Array.isArray(decoded.vin) && decoded.vin.length && !decoded.vin[0].gen &&
+    check(Array.isArray(decoded?.vin) && decoded.vin[0]?.key &&
       decoded.unlock_time === 0, 422, 'Use a regular Bicycle payment with no deferred unlock.');
-    const [block, proof] = await Promise.all([
-      daemonCall('get_block', { height: tx.block_height }),
-      walletCall('check_tx_proof', {
-        address: evidence.address, txid: evidence.txid, message: evidence.message, signature: evidence.signature,
-      }),
-    ]);
+    return decoded;
+  }
+
+  async function canonicalBlock(tx, minimum) {
+    check(Number.isSafeInteger(tx.block_height) && tx.block_height > 0, 503, 'Bicycle did not return the transaction block height.');
+    const block = await daemonCall('get_block', { height: tx.block_height });
     const header = block.block_header;
     check(header && header.height === tx.block_height && hash.test(header.hash) &&
-      header.orphan_status === false && block.tx_hashes?.includes(evidence.txid), 503, 'The transaction block is being reconciled.');
+      header.orphan_status === false && block.tx_hashes?.includes(tx.tx_hash), 503, 'The transaction block is being reconciled.');
     const tip = await anchor();
     const latest = await daemonCall('get_block_header_by_height', { height: header.height });
     check(latest.block_header?.hash === header.hash && !latest.block_header.orphan_status &&
@@ -128,10 +131,29 @@ export function bicycleChain({ network = 'fakechain', daemonUrl, walletUrl, wall
       Number.isSafeInteger(latest.block_header.depth) && latest.block_header.depth >= 0,
     503, 'The Bicycle chain changed during verification.');
     const confirmations = Math.min(tip.height - header.height, latest.block_header.depth + 1);
+    return { confirmations, blockHash: header.hash, blockHeight: header.height,
+      state: confirmations >= minimum ? 'confirmed' : 'pending' };
+  }
+
+  async function observe(evidence, minimum) {
+    check(evidence.network === genesis, 409, 'This receipt belongs to a different Bicycle chain.');
+    const tx = await findTransaction(evidence.txid);
+    if (!tx || tx.in_pool) return { state: tx ? 'pending' : 'missing', confirmations: 0 };
+    regularTransaction(tx);
+    const proof = await walletCall('check_tx_proof', {
+      address: evidence.address, txid: evidence.txid, message: evidence.message, signature: evidence.signature,
+    });
     check(proof.good === true && proof.in_pool === false && typeof proof.received === 'bigint' && proof.received > 0n, 422,
       'The payment proof does not match this transaction and recipient.');
-    return { amount: proof.received.toString(), confirmations, blockHash: header.hash, blockHeight: header.height,
-      state: confirmations >= minimum ? 'confirmed' : 'pending' };
+    return { amount: proof.received.toString(), ...await canonicalBlock(tx, minimum) };
+  }
+
+  async function observeSeal(txid, root, minimum) {
+    check(hash.test(txid) && hash.test(root), 400, 'Enter a valid Bicycle transaction hash and seal root.');
+    const tx = await findTransaction(txid);
+    if (!tx) return { state: 'missing', confirmations: 0 };
+    check(transactionSeal(regularTransaction(tx).extra) === root, 422, 'This transaction does not contain the period seal root.');
+    return tx.in_pool ? { state: 'pending', confirmations: 0 } : canonicalBlock(tx, minimum);
   }
 
   async function verifyWallet(challenge, signature) {
@@ -146,5 +168,5 @@ export function bicycleChain({ network = 'fakechain', daemonUrl, walletUrl, wall
       'The spend-key signature does not match the institution challenge.');
   }
 
-  return { enabled, genesis, addressPattern, publicStatus, receipt, observe, verifyWallet };
+  return { enabled, genesis, addressPattern, publicStatus, receipt, observe, observeSeal, verifyWallet };
 }

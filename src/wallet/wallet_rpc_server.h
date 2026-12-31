@@ -119,6 +119,7 @@ namespace tools
         MAP_JON_RPC_WE("bicycle_make_receipt", on_bicycle_make_receipt, wallet_rpc::COMMAND_RPC_BICYCLE_MAKE_RECEIPT)
         MAP_JON_RPC_WE("bicycle_verify_receipt", on_bicycle_verify_receipt, wallet_rpc::COMMAND_RPC_BICYCLE_VERIFY_RECEIPT)
         MAP_JON_RPC_WE("bicycle_prepare_payment", on_bicycle_prepare_payment, wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_PAYMENT)
+        MAP_JON_RPC_WE("bicycle_prepare_accounting_seal", on_bicycle_prepare_accounting_seal, wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_ACCOUNTING_SEAL)
         MAP_JON_RPC_WE("check_tx_proof",     on_check_tx_proof,     wallet_rpc::COMMAND_RPC_CHECK_TX_PROOF)
         MAP_JON_RPC_WE("get_spend_proof",    on_get_spend_proof,    wallet_rpc::COMMAND_RPC_GET_SPEND_PROOF)
         MAP_JON_RPC_WE("check_spend_proof",  on_check_spend_proof,  wallet_rpc::COMMAND_RPC_CHECK_SPEND_PROOF)
@@ -191,6 +192,7 @@ namespace tools
       bool on_thaw(const wallet_rpc::COMMAND_RPC_THAW::request& req, wallet_rpc::COMMAND_RPC_THAW::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_frozen(const wallet_rpc::COMMAND_RPC_FROZEN::request& req, wallet_rpc::COMMAND_RPC_FROZEN::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_transfer(const wallet_rpc::COMMAND_RPC_TRANSFER::request& req, wallet_rpc::COMMAND_RPC_TRANSFER::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
+      bool transfer_with_extra(const wallet_rpc::COMMAND_RPC_TRANSFER::request& req, wallet_rpc::COMMAND_RPC_TRANSFER::response& res, epee::json_rpc::error& er, std::vector<uint8_t> extra);
       bool on_transfer_split(const wallet_rpc::COMMAND_RPC_TRANSFER_SPLIT::request& req, wallet_rpc::COMMAND_RPC_TRANSFER_SPLIT::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_sign_transfer(const wallet_rpc::COMMAND_RPC_SIGN_TRANSFER::request& req, wallet_rpc::COMMAND_RPC_SIGN_TRANSFER::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_describe_transfer(const wallet_rpc::COMMAND_RPC_DESCRIBE_TRANSFER::request& req, wallet_rpc::COMMAND_RPC_DESCRIBE_TRANSFER::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
@@ -217,6 +219,7 @@ namespace tools
       bool on_bicycle_make_receipt(const wallet_rpc::COMMAND_RPC_BICYCLE_MAKE_RECEIPT::request& req, wallet_rpc::COMMAND_RPC_BICYCLE_MAKE_RECEIPT::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_bicycle_verify_receipt(const wallet_rpc::COMMAND_RPC_BICYCLE_VERIFY_RECEIPT::request& req, wallet_rpc::COMMAND_RPC_BICYCLE_VERIFY_RECEIPT::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_bicycle_prepare_payment(const wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_PAYMENT::request& req, wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_PAYMENT::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
+      bool on_bicycle_prepare_accounting_seal(const wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_ACCOUNTING_SEAL::request& req, wallet_rpc::COMMAND_RPC_BICYCLE_PREPARE_ACCOUNTING_SEAL::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_check_tx_proof(const wallet_rpc::COMMAND_RPC_CHECK_TX_PROOF::request& req, wallet_rpc::COMMAND_RPC_CHECK_TX_PROOF::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_get_spend_proof(const wallet_rpc::COMMAND_RPC_GET_SPEND_PROOF::request& req, wallet_rpc::COMMAND_RPC_GET_SPEND_PROOF::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);
       bool on_check_spend_proof(const wallet_rpc::COMMAND_RPC_CHECK_SPEND_PROOF::request& req, wallet_rpc::COMMAND_RPC_CHECK_SPEND_PROOF::response& res, epee::json_rpc::error& er, const connection_context *ctx = NULL);

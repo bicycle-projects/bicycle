@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { canonical, createSeal, decryptSeal, discloseJournal, encryptSeal, hashPattern, sealFormat } from './seal.mjs';
 
 export const scales = Object.freeze({ USD: 2, EUR: 2, GBP: 2, NGN: 2, CAD: 2, AUD: 2, ZAR: 2, INR: 2, JPY: 0, BICYCLE: 12 });
 export const digest = value => createHash('sha256').update(value).digest('hex');
@@ -41,14 +42,6 @@ function currency(value) {
   return value;
 }
 
-function canonical(value) {
-  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
-  if (value !== null && typeof value === 'object') {
-    return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
-  }
-  return JSON.stringify(value);
-}
-
 const schema = [
   'PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;',
   'CREATE TABLE IF NOT EXISTS organizations (id TEXT PRIMARY KEY, name TEXT NOT NULL, currency TEXT NOT NULL, confirmations INTEGER NOT NULL, closed_through TEXT, created INTEGER NOT NULL) STRICT;',
@@ -68,6 +61,20 @@ const schema = [
   'CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, organization TEXT NOT NULL REFERENCES organizations(id), actor TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, detail TEXT NOT NULL, created INTEGER NOT NULL) STRICT;',
   'CREATE INDEX IF NOT EXISTS events_organization ON events(organization,id);',
   'CREATE TABLE IF NOT EXISTS requests (actor TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(actor,key)) STRICT;',
+  `CREATE TABLE IF NOT EXISTS period_seals (
+    organization TEXT NOT NULL REFERENCES organizations(id), id TEXT NOT NULL, previous_close TEXT, through TEXT NOT NULL,
+    created INTEGER NOT NULL, network TEXT NOT NULL, root TEXT NOT NULL, leaf_count INTEGER NOT NULL, snapshot BLOB NOT NULL,
+    PRIMARY KEY(organization,id), UNIQUE(organization,through)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS seal_anchors (
+    organization TEXT NOT NULL, seal TEXT NOT NULL, txid TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('pending','confirmed','missing')), block_hash TEXT, block_height INTEGER,
+    confirmations INTEGER NOT NULL, checked INTEGER NOT NULL, revision INTEGER NOT NULL,
+    PRIMARY KEY(organization,seal), FOREIGN KEY(organization,seal) REFERENCES period_seals(organization,id)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS seal_settings (id INTEGER PRIMARY KEY CHECK(id=1), key_digest TEXT NOT NULL) STRICT;
+  CREATE TRIGGER IF NOT EXISTS period_seals_no_update BEFORE UPDATE ON period_seals BEGIN SELECT RAISE(ABORT, 'Period seals are immutable'); END;
+  CREATE TRIGGER IF NOT EXISTS period_seals_no_delete BEFORE DELETE ON period_seals BEGIN SELECT RAISE(ABORT, 'Period seals are immutable'); END;`,
   'CREATE TRIGGER IF NOT EXISTS journals_final_update BEFORE UPDATE ON journals WHEN OLD.status <> \'draft\' BEGIN SELECT RAISE(ABORT, \'Journal is finalized\'); END;',
   'CREATE TRIGGER IF NOT EXISTS journals_final_delete BEFORE DELETE ON journals WHEN OLD.status <> \'draft\' BEGIN SELECT RAISE(ABORT, \'Journal is finalized\'); END;',
   'CREATE TRIGGER IF NOT EXISTS lines_final_insert BEFORE INSERT ON lines WHEN (SELECT status FROM journals WHERE organization = NEW.organization AND id = NEW.journal) <> \'draft\' BEGIN SELECT RAISE(ABORT, \'Journal is finalized\'); END;',
@@ -77,12 +84,19 @@ const schema = [
   'CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, \'Audit events are append-only\'); END;',
 ].join('\n');
 
-export function openLedger(filename, chain) {
+export function openLedger(filename, chain, sealKey = filename === ':memory:' ? randomBytes(32) : null) {
+  check(Buffer.isBuffer(sealKey) && sealKey.length === 32, 500, 'Configure a 32-byte accounting seal key.');
   const db = new DatabaseSync(filename);
   db.exec(schema);
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const keyDigest = digest(sealKey);
+  const savedKey = one('SELECT key_digest FROM seal_settings WHERE id=1');
+  if (savedKey && savedKey.key_digest !== keyDigest) {
+    db.close();
+    check(false, 500, 'Restore the original accounting seal encryption key.');
+  }
   const tx = work => {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -323,9 +337,82 @@ export function openLedger(filename, chain) {
     openDate(book, through);
     check(!one("SELECT id FROM journals WHERE organization = ? AND status = 'draft' AND entry_date <= ? LIMIT 1", book.id, through),
       409, 'Review the outstanding draft entries before closing this period.');
+    const id = randomUUID();
+    const created = Date.now();
+    const from = book.closedThrough ? new Date(Date.parse(book.closedThrough + 'T00:00:00Z') + day).toISOString().slice(0, 10) : '1900-01-01';
+    const chart = accounts(book.id);
+    const accountIndex = new Map(chart.map(account => [account.id, account]));
+    const members = all('SELECT id,name,role FROM members WHERE organization=?', book.id);
+    const memberIndex = new Map(members.map(actor => [actor.id, { ...actor }]));
+    const entries = all("SELECT * FROM journals WHERE organization=? AND status='posted' AND entry_date BETWEEN ? AND ? ORDER BY entry_date,id",
+      book.id, from, through).map(row => {
+      const journal = journalView(row);
+      const ids = [...new Set(journal.lines.map(line => line.account))];
+      return { kind: 'journal', journal, accounts: ids.map(account => accountIndex.get(account)),
+        maker: memberIndex.get(journal.maker), reviewer: memberIndex.get(journal.reviewer) };
+    });
+    const units = [...new Set(chart.map(account => account.currency))].sort();
+    const manifest = { kind: 'period', id, institution: { id: book.id, name: book.name, currency: book.currency },
+      previousClose: book.closedThrough, from, through, closedAt: created, closedBy: memberView(member),
+      network: chain.genesis, journalCount: entries.length, reportCount: units.length };
+    const snapshot = createSeal([manifest, ...entries,
+      ...units.map(unit => ({ kind: 'report', report: reports(book.id, unit, from, through) }))]);
+    run('INSERT OR IGNORE INTO seal_settings VALUES (1,?)', keyDigest);
+    check(one('SELECT key_digest FROM seal_settings WHERE id=1').key_digest === keyDigest, 500, 'Restore the original accounting seal encryption key.');
+    run('INSERT INTO period_seals VALUES (?,?,?,?,?,?,?,?,?)', book.id, id, book.closedThrough, through, created,
+      chain.genesis, snapshot.root, snapshot.leafCount, encryptSeal(snapshot, sealKey, sealScope(book.id, id, snapshot.root)));
     run('UPDATE organizations SET closed_through = ? WHERE id = ?', through, book.id);
     event(member, 'period.closed', through);
-    return institution(book.id);
+    event(member, 'seal.created', id, snapshot.root);
+    return { ...institution(book.id), seal: sealView(sealById(book.id, id)) };
+  }
+
+  const sealScope = (organization, id, root) => canonical([sealFormat, organization, id, root]);
+
+  function sealById(organization, id) {
+    const row = one('SELECT * FROM period_seals WHERE organization=? AND id=?', organization, id);
+    check(row, 404, 'Period seal not found.');
+    return row;
+  }
+
+  const sealAnchor = (organization, id) => one('SELECT * FROM seal_anchors WHERE organization=? AND seal=?', organization, id);
+
+  function sealView(row) {
+    const anchor = sealAnchor(row.organization, row.id);
+    return { id: row.id, format: sealFormat, previousClose: row.previous_close, through: row.through, createdAt: row.created,
+      network: row.network, root: row.root, leafCount: row.leaf_count, anchor: anchor ? {
+        txid: anchor.txid, state: anchor.state, blockHash: anchor.block_hash, blockHeight: anchor.block_height,
+        confirmations: anchor.confirmations, checkedAt: anchor.checked,
+      } : null };
+  }
+
+  function sealRead(member, book, segments, query) {
+    requireRole(member, 'owner', 'auditor');
+    if (segments.length === 1) {
+      const before = query.get('before');
+      if (before !== null) date(before);
+      const rows = all(`SELECT organization,id,previous_close,through,created,network,root,leaf_count FROM period_seals
+        WHERE organization=? AND through<? ORDER BY through DESC LIMIT 51`, book.id, before || '9999-12-31');
+      return { seals: rows.slice(0, 50).map(sealView), next: rows.length > 50 ? rows[49].through : null };
+    }
+    if (segments.length === 2) return sealView(sealById(book.id, segments[1]));
+    check(segments.length === 3 && ['export', 'proof', 'journals'].includes(segments[2]), 404, 'Period seal endpoint not found.');
+    const row = sealById(book.id, segments[1]);
+    const snapshot = decryptSeal(row.snapshot, sealKey, sealScope(book.id, row.id, row.root));
+    if (segments[2] === 'journals') {
+      const start = query.get('offset') || '0';
+      check(/^(0|[1-9]\d{0,14})$/.test(start), 400, 'Choose a valid journal offset.');
+      const offset = Number(start);
+      const count = snapshot.leaves[0].record.journalCount;
+      const journals = snapshot.leaves.slice(1 + offset, 1 + Math.min(count, offset + 50)).map(({ record }) => {
+        const { id, date, currency, memo } = record.journal;
+        return { id, date, currency, memo };
+      });
+      return { journals, next: offset + 50 < count ? offset + 50 : null };
+    }
+    const bundle = segments[2] === 'export' ? snapshot : discloseJournal(snapshot, query.get('journal'));
+    check(bundle, 404, 'This journal is outside the sealed period.');
+    return { ...bundle, anchor: sealView(row).anchor };
   }
 
   function reports(organization, unit, from, through) {
@@ -425,6 +512,7 @@ export function openLedger(filename, chain) {
       institution: book, member: memberView(member), currencies: scales, network: chain.publicStatus,
       wallet: one('SELECT address, network, verified AS verifiedAt FROM wallets WHERE organization = ?', book.id) || null,
     };
+    if (resource === 'seals') return sealRead(member, book, segments, query);
     if (resource === 'accounts' && segments.length === 1) return { accounts: accounts(book.id) };
     if (resource === 'journals' && segments.length === 2) return journalView(journal(book.id, id));
     if (resource === 'journals' && segments.length === 1) {
@@ -494,6 +582,33 @@ export function openLedger(filename, chain) {
       return apply(current => review(member, current, id, action, data, refreshed));
     }
     if (at('periods', 2) && id === 'close') return apply(current => closePeriod(member, current, data.through));
+    if (at('seals', 3) && ['anchor', 'refresh'].includes(action)) {
+      requireRole(member, 'owner');
+      const seal = sealById(book.id, id);
+      const previous = sealAnchor(book.id, id);
+      check(seal.network === chain.genesis, 409, 'This period seal belongs to a different Bicycle chain.');
+      check(action !== 'refresh' || previous, 409, 'Attach a seal transaction before refreshing.');
+      const txid = action === 'anchor' ? data.txid : previous.txid;
+      check(typeof txid === 'string' && hashPattern.test(txid), 400, 'Enter a lowercase Bicycle transaction hash.');
+      if (previous && previous.txid !== txid) {
+        check(previous.state === 'missing', 409, 'Refresh the saved seal transaction before replacing it.');
+        const current = await chain.observeSeal(previous.txid, seal.root, book.confirmations);
+        check(current.state === 'missing', 409, 'The original seal transaction is visible again. Refresh its status.');
+      }
+      const observed = await chain.observeSeal(txid, seal.root, book.confirmations);
+      check(action !== 'anchor' || observed.state !== 'missing', 409, 'The seal transaction is not visible yet. Check the transaction hash and retry.');
+      return apply(() => {
+        const current = sealAnchor(book.id, id);
+        check(current?.revision === previous?.revision, 409, 'The seal status changed. Reload it before retrying.');
+        run(`INSERT INTO seal_anchors VALUES (?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(organization,seal) DO UPDATE SET txid=excluded.txid,state=excluded.state,block_hash=excluded.block_hash,
+          block_height=excluded.block_height,confirmations=excluded.confirmations,checked=excluded.checked,revision=excluded.revision`,
+        book.id, id, txid, observed.state, observed.blockHash ?? null, observed.blockHeight ?? null,
+        observed.confirmations, Date.now(), (previous?.revision ?? 0) + 1);
+        event(member, action === 'anchor' ? 'seal.anchor_attached' : 'seal.anchor_rechecked', id, txid + ' ' + observed.state);
+        return sealView(seal);
+      });
+    }
     if (at('members', 1)) {
       requireRole(member, 'owner');
       check(roles.includes(data.role), 400, 'Choose an accounting role.');
